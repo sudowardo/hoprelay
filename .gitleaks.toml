@@ -1,0 +1,4 @@
+title = "HopRelay gitleaks configuration"
+
+[extend]
+useDefault = true

@@ -1,0 +1,58 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  unit:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
+    # Step-level `shell` does not accept the matrix context; job defaults do.
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install repo-local dev tools
+        shell: pwsh
+        run: ./tools/Install-DevTools.ps1
+      - name: Run checks
+        run: ./tools/Invoke-Checks.ps1
+
+  integration:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install repo-local dev tools
+        shell: pwsh
+        run: ./tools/Install-DevTools.ps1
+      - name: Ensure OpenSSH Server capability
+        shell: pwsh
+        run: |
+          $capability = Get-WindowsCapability -Online -Name 'OpenSSH.Server*'
+          if ($capability.State -ne 'Installed') {
+              Add-WindowsCapability -Online -Name $capability.Name | Out-Null
+          }
+      - name: Run integration tests
+        shell: pwsh
+        env:
+          HOPRELAY_INTEGRATION: '1'
+        run: |
+          Import-Module ./.tools/Pester/5.7.1/Pester.psd1 -Force
+          $config = New-PesterConfiguration
+          $config.Run.Path = './tests/Integration'
+          $config.Run.Exit = $true
+          $config.Filter.Tag = @('Integration')
+          Invoke-Pester -Configuration $config
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITLEAKS_CONFIG: .gitleaks.toml

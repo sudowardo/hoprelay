@@ -1,0 +1,2 @@
+GUID de plan de energía: 381b4222-f694-41f0-9685-ff5bb260df2e  (Equilibrado)
+  Alias de GUID: SCHEME_BALANCED

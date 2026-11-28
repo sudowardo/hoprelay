@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "gateways": [
+    {
+      "name": "lab-gw",
+      "host": "192.0.2.11",
+      "port": 22,
+      "user": "EXAMPLE\\alice",
+      "identityFile": "~/.ssh/hoprelay_lab",
+      "socksPort": 1080,
+      "vpnAdapterPattern": "Fortinet*",
+      "targets": [
+        { "name": "bastion", "host": "bastion.example.com", "port": 22, "user": "ubuntu", "identityFile": "~/.ssh/bastion_key" }
+      ]
+    }
+  ]
+}

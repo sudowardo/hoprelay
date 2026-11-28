@@ -1,0 +1,90 @@
+$modulePath = Resolve-Path (Join-Path $PSScriptRoot '..\..\src\HopRelay\HopRelay.psd1')
+Import-Module $modulePath -Force
+
+BeforeAll {
+    $global:HopRelayTestRoot = Resolve-Path (Join-Path $PSScriptRoot '..\..')
+}
+
+InModuleScope HopRelay {
+    Describe 'Import-HrConfig' {
+        BeforeAll {
+            function Write-ConfigObject {
+                param($Object)
+                ($Object | ConvertTo-Json -Depth 10) | Set-Content -LiteralPath $script:configPath -Encoding utf8
+            }
+        }
+
+        BeforeEach {
+            $script:configPath = Join-Path $TestDrive 'config.json'
+            New-Item -ItemType Directory -Path $TestDrive -Force | Out-Null
+        }
+
+        It 'loads the repository example and applies default port 22' {
+            $example = Join-Path $global:HopRelayTestRoot 'config\hoprelay.example.json'
+            $result = @(Import-HrConfig -Path $example)
+            $result.Count | Should -Be 1
+            $result[0].name | Should -Be 'lab-gw'
+            $result[0].port | Should -Be 22
+            $result[0].targets[0].port | Should -Be 22
+        }
+
+        It 'rejects a missing gateway user' {
+            Write-ConfigObject @{ schemaVersion=1; gateways=@(@{ name='lab-gw'; host='192.0.2.11'; identityFile='~/.ssh/key' }) }
+            { Import-HrConfig -Path $script:configPath } | Should -Throw '*user*required*'
+        }
+
+        It 'rejects duplicate aliases including target collision with generated socks alias' {
+            Write-ConfigObject @{ schemaVersion=1; gateways=@(@{ name='lab-gw'; host='192.0.2.11'; user='EXAMPLE\alice'; identityFile='~/.ssh/key'; socksPort=1080; targets=@(@{ name='lab-gw-socks'; host='bastion.example.com' }) }) }
+            { Import-HrConfig -Path $script:configPath } | Should -Throw "*Duplicate Host alias 'lab-gw-socks'*"
+        }
+
+        It 'rejects unknown properties' {
+            Write-ConfigObject @{ schemaVersion=1; gateways=@(@{ name='lab-gw'; host='192.0.2.11'; user='EXAMPLE\alice'; identityFile='~/.ssh/key'; sockPort=1080 }) }
+            { Import-HrConfig -Path $script:configPath } | Should -Throw "*Unknown property 'sockPort'*"
+        }
+
+        It 'rejects uppercase gateway names and non-array gateways' {
+            Write-ConfigObject @{ schemaVersion=1; gateways=@(@{ name='Lab-gw'; host='192.0.2.11'; user='EXAMPLE\alice'; identityFile='~/.ssh/key' }) }
+            { Import-HrConfig -Path $script:configPath } | Should -Throw '*Invalid name*'
+            Write-ConfigObject @{ schemaVersion=1; gateways=@{ name='lab-gw'; host='192.0.2.11'; user='EXAMPLE\alice'; identityFile='~/.ssh/key' } }
+            { Import-HrConfig -Path $script:configPath } | Should -Throw '*gateways must be a non-empty array*'
+        }
+
+        It 'rejects numeric fields represented as JSON strings' {
+            Write-ConfigObject @{ schemaVersion='1'; gateways=@(@{ name='lab-gw'; host='192.0.2.11'; user='EXAMPLE\alice'; identityFile='~/.ssh/key'; port='22' }) }
+            try {
+                Import-HrConfig -Path $script:configPath
+                throw 'expected validation to fail'
+            } catch {
+                $_.Exception.Message | Should -Match 'schemaVersion must be 1'
+                $_.Exception.Message | Should -Match 'Invalid port'
+            }
+        }
+
+        It 'rejects unsupported schemaVersion' {
+            Write-ConfigObject @{ schemaVersion=2; gateways=@(@{ name='lab-gw'; host='192.0.2.11'; user='EXAMPLE\alice'; identityFile='~/.ssh/key' }) }
+            { Import-HrConfig -Path $script:configPath } | Should -Throw '*schemaVersion must be 1*'
+        }
+
+        It 'rejects host values containing whitespace or control characters' {
+            Write-ConfigObject @{ schemaVersion=1; gateways=@(@{ name='lab-gw'; host="bad host"; user='EXAMPLE\alice'; identityFile='~/.ssh/key' }) }
+            { Import-HrConfig -Path $script:configPath } | Should -Throw '*Invalid host*'
+            Write-ConfigObject @{ schemaVersion=1; gateways=@(@{ name='lab-gw'; host="bad`nhost"; user='EXAMPLE\alice'; identityFile='~/.ssh/key' }) }
+            { Import-HrConfig -Path $script:configPath } | Should -Throw '*Invalid host*'
+        }
+
+        It 'reports multiple violations in one error' {
+            Write-ConfigObject @{ schemaVersion=2; gateways=@(@{ name='BAD NAME'; host='bad host'; identityFile='~/.ssh/key'; typo=1 }) }
+            try {
+                Import-HrConfig -Path $script:configPath
+                throw 'expected validation to fail'
+            } catch {
+                $_.Exception.Message | Should -Match 'schemaVersion must be 1'
+                $_.Exception.Message | Should -Match 'Invalid name'
+                $_.Exception.Message | Should -Match 'Invalid host'
+                $_.Exception.Message | Should -Match 'Invalid user'
+                $_.Exception.Message | Should -Match "Unknown property 'typo'"
+            }
+        }
+    }
+}

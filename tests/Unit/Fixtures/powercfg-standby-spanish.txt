@@ -1,0 +1,13 @@
+GUID de plan de energía: 381b4222-f694-41f0-9685-ff5bb260df2e  (Equilibrado)
+  Alias de GUID: SCHEME_BALANCED
+  GUID de subgrupo: 238c9fa8-0aad-41ed-83f4-97be242c8f20  (Suspender)
+    Alias de GUID: SUB_SLEEP
+    GUID de configuración de energía: 29f6c1db-86da-48c5-9fdb-f2b67b1f44da  (Suspender tras)
+      Alias de GUID: STANDBYIDLE
+      Mínima configuración posible: 0x00000000
+      Máxima configuración posible: 0xffffffff
+      Incremento de configuración posible: 0x00000001
+      Unidades de configuración posibles: Segundos:
+    Índice de configuración de corriente alterna actual: 0x00000000
+    Índice de configuración de corriente continua actual: 0x00000258
+
