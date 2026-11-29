@@ -7,7 +7,7 @@
     Copyright = '(c) 2026 Alex Ramos. MIT License.'
     Description = 'Orchestrates a Windows machine as an SSH jump host gateway.'
     PowerShellVersion = '5.1'
-    FunctionsToExport = @('Install-HopRelayGateway','Uninstall-HopRelayGateway','Export-HopRelaySshConfig','Test-HopRelay')
+    FunctionsToExport = @('Install-HopRelayGateway','Initialize-HopRelayConfig','Uninstall-HopRelayGateway','Export-HopRelaySshConfig','Test-HopRelay')
     CmdletsToExport = @()
     VariablesToExport = @()
     AliasesToExport = @()

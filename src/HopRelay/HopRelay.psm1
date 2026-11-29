@@ -4,6 +4,7 @@ $publicFiles = Get-ChildItem -Path (Join-Path $PSScriptRoot 'Public') -Filter '*
 foreach ($file in $publicFiles) { . $file.FullName }
 Export-ModuleMember -Function @(
     'Install-HopRelayGateway',
+    'Initialize-HopRelayConfig',
     'Uninstall-HopRelayGateway',
     'Export-HopRelaySshConfig',
     'Test-HopRelay'
