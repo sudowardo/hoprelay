@@ -1,0 +1,221 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>HopRelay design reference</title>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #000; --fg: #fff; --mid: #8B8B92; --dim: #55555B; --line: #1D1D20; --off: #2A2A2E; --sel: #0E0E10;
+    --green: #34D17A; --orange: #FF9F2E; --purple: #A970FF; --pink: #FF4F9A; --blue: #4AA8FF; --yellow: #FFD43B;
+  }
+  body { background: #0B0B0D; margin: 16px; font-family: "Geist", "Segoe UI", Arial, sans-serif; color: var(--fg); }
+  .wrap { width: 712px; }
+  .cap { margin: 0 0 10px; }
+  .cap b { font-size: 16px; font-weight: 600; }
+  .cap span { display: block; font-size: 13px; color: var(--mid); max-width: 74ch; }
+  .win { background: var(--bg); border-radius: 10px; border: 1px solid #222; overflow: hidden; margin-bottom: 30px; font-size: 13px; }
+  svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  svg.i.s { width: 13px; height: 13px; }
+  .tabs { display: flex; align-items: center; gap: 6px; padding: 9px 14px; }
+  .tab { color: var(--mid); padding: 4px 9px; border-radius: 7px; display: flex; gap: 7px; align-items: center; font-weight: 500; }
+  .tab.on { color: var(--fg); background: #17171A; }
+  .key { font-family: "Geist Mono", Consolas, monospace; font-size: 10.5px; color: var(--mid); border: 1px solid #2A2A2E; border-radius: 4px; padding: 0 5px; line-height: 16px; text-align: center; }
+  .tabs .right { margin-left: auto; color: var(--mid); display: flex; gap: 6px; align-items: center; }
+  .pad { padding: 10px 24px 0; }
+  .label { color: var(--mid); font-weight: 500; }
+  .hero { display: flex; align-items: baseline; gap: 16px; margin: 2px 0 14px; }
+  .hero .n { font-size: 44px; font-weight: 400; letter-spacing: -1px; line-height: 1.1; }
+  .hero .d { color: var(--dim); }
+  .tag { font-size: 11.5px; margin-left: 9px; font-weight: 500; display: inline-flex; gap: 4px; align-items: center; }
+  .foot { display: flex; gap: 16px; padding: 9px 16px; border-top: 1px solid var(--line); color: var(--dim); margin-top: 8px; }
+  .foot div { display: flex; gap: 7px; align-items: center; }
+
+  /* The rail: icons joined by a dotted line that moves while the link is alive. */
+  .vflow { width: 2px; flex: 1; margin-top: 5px; min-height: 10px; background-image: linear-gradient(180deg, currentColor 2px, transparent 2px); background-size: 2px 8px; animation: vmove .5s linear infinite; }
+  @keyframes vmove { to { background-position-y: 8px; } }
+  .still { animation: none; color: var(--off) !important; }
+  .link { display: flex; }
+  .link.sel { background: var(--sel); margin: 0 -24px; padding: 6px 24px 0; }
+  .rail { width: 38px; flex: none; display: flex; flex-direction: column; align-items: center; padding-top: 2px; }
+  .rail svg.i { width: 18px; height: 18px; }
+  .body { flex: 1; padding-bottom: 12px; min-width: 0; }
+  .body .top { display: flex; align-items: center; }
+  .body .t { font-size: 15px; font-weight: 500; }
+  .body .in { color: var(--mid); margin-left: 10px; font-size: 12.5px; }
+  .body .r { margin-left: auto; color: var(--dim); display: flex; gap: 8px; align-items: center; }
+  .body .p { color: var(--mid); font-size: 12.5px; margin-top: 1px; }
+  .warn { display: flex; gap: 7px; align-items: center; margin-top: 5px; color: var(--yellow); font-weight: 500; font-size: 12.5px; }
+  .gap { height: 1px; background: var(--line); margin: 2px -24px 12px; }
+  .sw { width: 26px; height: 14px; border-radius: 7px; background: #26262A; position: relative; flex: none; }
+  .sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: 50%; background: #6A6A70; }
+  .sw.on { background: currentColor; }
+  .sw.on::after { left: 14px; background: #000; }
+  .mono { font-family: "Geist Mono", Consolas, monospace; font-size: 12px; }
+
+  .two { display: flex; gap: 20px; align-items: flex-start; }
+  .two > div { flex: 1; min-width: 0; }
+  .two .hero .n { font-size: 36px; }
+  .read { padding: 7px 0 8px; border-top: 1px solid var(--line); }
+  .read .h { display: flex; align-items: center; gap: 9px; color: var(--mid); }
+  .read .h b { margin-left: auto; color: var(--fg); font-weight: 500; }
+  .vh { display: flex; gap: 8px; align-items: center; color: var(--mid); }
+  .gs { display: flex; gap: 26px; }
+  .g { flex: 1; min-width: 0; }
+  .g .vn { font-size: 30px; letter-spacing: -.6px; margin-top: 2px; }
+  .gf { margin-left: auto; color: var(--dim); font-size: 11.5px; }
+  .sg { display: grid; grid-template-columns: 1fr 1fr; gap: 20px 26px; padding-bottom: 6px; }
+  .sv { font-size: 20px; letter-spacing: -.3px; margin: 3px 0 4px; }
+  .sv i { color: var(--dim); font-style: normal; }
+  .f { color: var(--mid); font-size: 12.5px; margin-top: 2px; }
+  /* Services hang off one trunk: they are siblings behind the VPN, not hops in series. */
+  .br { padding-top: 6px; }
+  .trunk { width: 38px; flex: none; position: relative; color: var(--blue); }
+  .trunk::before { content: ""; position: absolute; left: 18px; top: -6px; bottom: 0; width: 2px; background-image: linear-gradient(180deg, currentColor 2px, transparent 2px); background-size: 2px 8px; animation: vmove .5s linear infinite; }
+  .br.last .trunk::before { bottom: auto; height: 18px; }
+  .stub { position: absolute; left: 22px; top: 10px; width: 18px; height: 2px; background-image: linear-gradient(90deg, currentColor 2px, transparent 2px); background-size: 6px 2px; animation: hmove .5s linear infinite; }
+  @keyframes hmove { to { background-position-x: 6px; } }
+  .stub.idle { animation: none; opacity: .45; }
+  .stub.dead { animation: none; color: var(--off); }
+  .br .rail { width: 30px; }
+  .link.br.sel { padding-top: 6px; }
+  .dots { height: 2px; margin: 7px 0 0 25px; background-image: linear-gradient(90deg, #232326 2px, transparent 2px); background-size: 4px 2px; position: relative; }
+  .dots i { position: absolute; left: 0; top: 0; height: 2px; background-image: linear-gradient(90deg, currentColor 2px, transparent 2px); background-size: 4px 2px; animation: grow .9s cubic-bezier(.2,.7,.2,1) both; }
+  @keyframes grow { from { width: 0; } }
+  .gone { color: var(--dim) !important; }
+  .acts { margin-left: auto; align-self: center; display: flex; gap: 8px; }
+  .btn { border: 1px solid var(--off); border-radius: 7px; padding: 5px 11px; color: var(--mid); display: flex; gap: 7px; align-items: center; font-weight: 500; }
+  .btn.danger { color: var(--pink); border-color: var(--pink); }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="pc" viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="8.5" rx="1.5"/><path d="M5.5 14h5M8 11v3"/></symbol>
+  <symbol id="laptop" viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="7.5" rx="1.2"/><path d="M1.5 13h13"/></symbol>
+  <symbol id="shield" viewBox="0 0 16 16"><path d="M8 1.8l5 2v4c0 3-2.2 5.3-5 6.4-2.8-1.1-5-3.4-5-6.4v-4z"/></symbol>
+  <symbol id="server" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="11" height="4.5" rx="1"/><rect x="2.5" y="9" width="11" height="4.5" rx="1"/><path d="M5 4.75h.01M5 11.25h.01"/></symbol>
+  <symbol id="battery" viewBox="0 0 16 16"><rect x="1.5" y="5" width="11" height="6" rx="1.2"/><path d="M14.5 7v2M4 7.5v1M6.5 7.5v1"/></symbol>
+  <symbol id="temp" viewBox="0 0 16 16"><path d="M8 2a1.5 1.5 0 0 1 1.5 1.5v5.6a3 3 0 1 1-3 0V3.5A1.5 1.5 0 0 1 8 2z"/></symbol>
+  <symbol id="keyi" viewBox="0 0 16 16"><circle cx="5" cy="11" r="2.5"/><path d="M7 9l6-6M10.5 5.5L12 7"/></symbol>
+  <symbol id="clock" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.3 1.5"/></symbol>
+  <symbol id="plug" viewBox="0 0 16 16"><path d="M6 2v3M10 2v3M4 5h8v2a4 4 0 0 1-8 0zM8 11v3"/></symbol>
+  <symbol id="refresh" viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></symbol>
+  <symbol id="alert" viewBox="0 0 16 16"><path d="M8 2.5l6 10.5H2zM8 7v2.5M8 11.5h.01"/></symbol>
+  <symbol id="wifi" viewBox="0 0 16 16"><path d="M2 6.5a9 9 0 0 1 12 0M4.2 9a6 6 0 0 1 7.6 0M6.4 11.4a3 3 0 0 1 3.2 0M8 13.5h.01"/></symbol>
+  <symbol id="globe" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2c2 2 2 10 0 12M8 2c-2 2-2 10 0 12"/></symbol>
+  <symbol id="moon" viewBox="0 0 16 16"><path d="M13 9.5A5.5 5.5 0 1 1 6.5 3a4.5 4.5 0 0 0 6.5 6.5z"/></symbol>
+  <symbol id="bolt" viewBox="0 0 16 16"><path d="M9 1.5L3.5 9H8l-1 5.5L12.5 7H8z"/></symbol>
+  <symbol id="cpu" viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1"/><path d="M6.5 1.5v2M9.5 1.5v2M6.5 12.5v2M9.5 12.5v2M1.5 6.5h2M1.5 9.5h2M12.5 6.5h2M12.5 9.5h2"/></symbol>
+  <symbol id="disk" viewBox="0 0 16 16"><rect x="2" y="9" width="12" height="4.5" rx="1"/><path d="M2.5 9l2-5.5h7l2 5.5M11.5 11.25h.01"/></symbol>
+  <symbol id="box" viewBox="0 0 16 16"><path d="M8 1.800l5.500 3v6.400L8 14.200l-5.500-3V4.800zM2.500 4.800L8 8l5.500-3.200M8 8v6.200"/></symbol>
+  <symbol id="check" viewBox="0 0 16 16"><path d="M3 8.500l3.200 3.200L13 4.800"/></symbol>
+  <symbol id="power" viewBox="0 0 16 16"><path d="M8 2v5.500M4.600 4.300a5 5 0 1 0 6.800 0"/></symbol>
+  <symbol id="trash" viewBox="0 0 16 16"><path d="M3 4.500h10M6.500 4.500v-2h3v2M4.500 4.500l.6 9h5.800l.6-9"/></symbol>
+</svg>
+<div class="wrap">
+
+  <div class="cap"><b>Relay (approved)</b><span>The three links are in series, so a line joins them. Services are siblings behind the VPN, so each hangs off one trunk; its branch moves only while it is switched on.</span></div>
+  <div class="win">
+    <div class="tabs">
+      <div class="tab on">Relay <span class="key">1</span></div><div class="tab">Laptop <span class="key">2</span></div><div class="tab">Setup <span class="key">3</span></div>
+      <div class="right"><svg class="i s"><use href="#refresh"/></svg>checked 6 s ago</div>
+    </div>
+    <div class="pad">
+      <div class="label">hp-laptop</div>
+      <div class="hero"><div class="n">Online</div><div class="d">1 thing needs attention</div></div>
+
+      <div class="link"><div class="rail"><svg class="i"><use href="#pc"/></svg><div class="vflow" style="color:var(--green)"></div></div>
+        <div class="body"><div class="top"><span class="t">This PC</span><span class="in">192.0.2.20</span></div></div></div>
+
+      <div class="link"><div class="rail" style="color:var(--green)"><svg class="i"><use href="#laptop"/></svg><div class="vflow" style="color:var(--purple)"></div></div>
+        <div class="body"><div class="top"><span class="t">HP-250-G9</span><span class="in">192.0.2.11</span><span class="r"><svg class="i s"><use href="#plug"/></svg><svg class="i s"><use href="#clock"/></svg>up 3 d 4 h</span></div>
+          <div class="warn"><svg class="i s"><use href="#alert"/></svg>Windows wants to restart to finish an update</div></div></div>
+
+      <div class="link"><div class="rail" style="color:var(--purple)"><svg class="i"><use href="#shield"/></svg><div class="vflow" style="color:var(--blue)"></div></div>
+        <div class="body"><div class="top"><span class="t">VPN</span><span class="tag" style="color:var(--purple)">connected</span><span class="r">Fortinet*</span></div></div></div>
+
+      <div class="link br sel"><div class="trunk"><div class="stub"></div></div><div class="rail" style="color:var(--blue)"><svg class="i"><use href="#server"/></svg></div>
+        <div class="body"><div class="top"><span class="t">bastion</span><span class="tag" style="color:var(--blue)">ssh</span><span class="r" style="color:var(--blue)"><span class="mono" style="color:var(--fg)">127.0.0.1:2222</span><span class="sw on"></span></span></div><div class="p">bastion.example.com:22</div></div></div>
+      <div class="link br"><div class="trunk"><div class="stub idle"></div></div><div class="rail" style="color:var(--blue)"><svg class="i"><use href="#server"/></svg></div>
+        <div class="body"><div class="top"><span class="t">records-db</span><span class="tag" style="color:var(--blue)">database</span><span class="r"><span class="mono">127.0.0.1:5432</span><span class="sw"></span></span></div><div class="p">db.example.com:5432</div></div></div>
+      <div class="link br"><div class="trunk"><div class="stub dead"></div></div><div class="rail" style="color:var(--pink)"><svg class="i"><use href="#alert"/></svg></div>
+        <div class="body"><div class="top"><span class="t">reports</span><span class="tag" style="color:var(--pink)">the laptop cannot reach it</span><span class="r"><span class="mono">127.0.0.1:8080</span><span class="sw"></span></span></div><div class="p">198.51.100.10:8080</div></div></div>
+      <div class="link br last"><div class="trunk"><div class="stub"></div></div><div class="rail" style="color:var(--blue)"><svg class="i"><use href="#globe"/></svg></div>
+        <div class="body"><div class="top"><span class="t">Browser</span><span class="tag" style="color:var(--blue)">proxy</span><span class="r" style="color:var(--blue)"><span class="mono" style="color:var(--fg)">127.0.0.1:1080</span><span class="sw on"></span></span></div><div class="p">Sites open as if you were on the laptop</div></div></div>
+    </div>
+    <div class="foot"><div><span class="key">&#8593;&#8595;</span>move</div><div><span class="key">space</span>switch on or off</div><div><span class="key">&#8629;</span>copy address</div><div><span class="key">b</span>open browser</div><div><span class="key">r</span>refresh</div></div>
+  </div>
+
+  <div class="cap"><b>Laptop (approved)</b><span>Top: what is measured, as gauges. Bottom: what has a state, one block per subject with its facts. Every figure belongs to one of them; nothing is left over.</span></div>
+  <div class="win">
+    <div class="tabs"><div class="tab">Relay <span class="key">1</span></div><div class="tab on">Laptop <span class="key">2</span></div><div class="tab">Setup <span class="key">3</span></div><div class="right"><svg class="i s"><use href="#refresh"/></svg>read 6 s ago</div></div>
+    <div class="pad">
+      <div class="label">HP-250-G9</div>
+      <div class="hero"><div class="n">Restart pending</div><div class="d">everything else is fine</div><div class="acts"><div class="btn"><svg class="i s"><use href="#power"/></svg>Shut down</div></div></div>
+      <div class="gs">
+        <div class="g"><div class="vh"><svg class="i" style="color:var(--mid)"><use href="#temp"/></svg>Temperature<span class="gf"></span></div><div class="vn">47 &#176;C</div><div class="dots" style="color:var(--green);margin-left:0"><i style="width:47%"></i></div></div>
+        <div class="g"><div class="vh"><svg class="i" style="color:var(--mid)"><use href="#cpu"/></svg>Processor<span class="gf"></span></div><div class="vn">12%</div><div class="dots" style="color:var(--green);margin-left:0"><i style="width:12%"></i></div></div>
+        <div class="g"><div class="vh"><svg class="i" style="color:var(--mid)"><use href="#cpu"/></svg>Memory<span class="gf">6.1 of 16 GB</span></div><div class="vn">38%</div><div class="dots" style="color:var(--green);margin-left:0"><i style="width:38%"></i></div></div>
+        <div class="g"><div class="vh"><svg class="i" style="color:var(--mid)"><use href="#disk"/></svg>Disk<span class="gf">212 GB free</span></div><div class="vn">56%</div><div class="dots" style="color:var(--green);margin-left:0"><i style="width:56%"></i></div></div>
+      </div>
+      <div class="gap" style="margin:20px -24px 16px"></div>
+      <div class="sg">
+        <div class="sb"><div class="vh"><svg class="i" style="color:var(--green)"><use href="#plug"/></svg>Power</div><div class="sv">Plugged in</div><div class="f">Never sleeps</div><div class="f">Closing the lid does nothing</div><div class="f">Battery holds 86% of its original charge</div></div>
+        <div class="sb"><div class="vh"><svg class="i" style="color:var(--yellow)"><use href="#clock"/></svg>Windows</div><div class="sv">On for 3 d 4 h</div><div class="warn" style="margin-top:3px"><svg class="i s"><use href="#alert"/></svg>Wants to restart to finish an update</div><div class="f">Started on Monday at 09:12</div></div>
+        <div class="sb"><div class="vh"><svg class="i" style="color:var(--purple)"><use href="#wifi"/></svg>Network</div><div class="sv">Wi-Fi <i>&#183;</i> 78%</div><div class="f">12 ms from this PC</div></div>
+        <div class="sb"><div class="vh"><svg class="i" style="color:var(--green)"><use href="#shield"/></svg>HopRelay</div><div class="sv">Running</div><div class="f">SSH service starts with Windows</div><div class="f">Firewall allows only this PC</div></div>
+      </div>
+    </div>
+    <div class="foot"><div><span class="key">r</span>read again</div></div>
+  </div>
+
+  <div class="cap"><b>Laptop off (approved)</b><span>The everyday starting point, so it is calm, not an error.</span></div>
+  <div class="two">
+    <div class="win">
+      <div class="tabs"><div class="tab on">Relay <span class="key">1</span></div><div class="tab">Laptop <span class="key">2</span></div><div class="tab">Setup <span class="key">3</span></div></div>
+      <div class="pad">
+        <div class="label">hp-laptop</div>
+        <div class="hero"><div class="n">Laptop off</div></div>
+        <div class="link"><div class="rail"><svg class="i"><use href="#pc"/></svg><div class="vflow" style="color:var(--orange)"></div></div>
+          <div class="body"><div class="top"><span class="t">This PC</span><span class="in">192.0.2.20</span></div></div></div>
+        <div class="link"><div class="rail gone"><svg class="i"><use href="#laptop"/></svg></div>
+          <div class="body"><div class="top"><span class="t gone">HP-250-G9</span><span class="in gone">192.0.2.11</span></div><div class="p">Turn it on and connect the VPN. This screen updates by itself.</div><div class="p gone">Already on? Check that it is on the same network.</div></div></div>
+      </div>
+      <div class="foot"><div><span class="key">r</span>try now</div></div>
+    </div>
+  </div>
+
+  <div class="cap"><b>Shutting down (approved)</b><span>A visible button, clicked, never a single key. It turns into the confirmation in the same place and says what will stop.</span></div>
+  <div class="win">
+    <div class="tabs"><div class="tab">Relay <span class="key">1</span></div><div class="tab on">Laptop <span class="key">2</span></div><div class="tab">Setup <span class="key">3</span></div></div>
+    <div class="pad">
+      <div class="label">HP-250-G9</div>
+      <div class="hero" style="margin-bottom:4px"><div class="n">Restart pending</div><div class="acts"><div class="btn danger"><svg class="i s"><use href="#power"/></svg>Shut down and stop 2 services</div><div class="btn">Cancel</div></div></div>
+      <div class="p" style="color:var(--dim);padding-bottom:12px">(gauges and blocks as above)</div>
+    </div>
+  </div>
+
+  <div class="cap"><b>Setup (approved)</b><span>A sequence, so it uses the rail, still, with done marks.</span></div>
+  <div class="win" style="width:346px">
+      <div class="tabs"><div class="tab">Relay <span class="key">1</span></div><div class="tab">Laptop <span class="key">2</span></div><div class="tab on">Setup <span class="key">3</span></div></div>
+      <div class="pad">
+        <div class="label">hp-laptop</div>
+        <div class="hero"><div class="n" style="font-size:36px">1 step left</div></div>
+        <div class="link"><div class="rail" style="color:var(--green)"><svg class="i"><use href="#keyi"/></svg><div class="vflow still" style="color:var(--green) !important"></div></div>
+          <div class="body"><div class="top"><span class="t">Key for this PC</span><span class="r" style="color:var(--green)"><svg class="i s"><use href="#check"/></svg></span></div><div class="p">hoprelay_ed25519</div></div></div>
+        <div class="link"><div class="rail" style="color:var(--green)"><svg class="i"><use href="#laptop"/></svg><div class="vflow still" style="color:var(--green) !important"></div></div>
+          <div class="body"><div class="top"><span class="t">Laptop</span><span class="r" style="color:var(--green)"><svg class="i s"><use href="#check"/></svg></span></div><div class="p">192.0.2.11, user dev, VPN adapter Fortinet*</div></div></div>
+        <div class="link sel"><div class="rail" style="color:var(--orange)"><svg class="i"><use href="#box"/></svg><div class="vflow still"></div></div>
+          <div class="body"><div class="top"><span class="t">Laptop bundle</span><span class="tag" style="color:var(--orange)">not run yet</span></div><div class="p">Create the zip, copy it to the laptop and run Setup-Gateway there.</div></div></div>
+        <div class="link" style="padding-top:6px"><div class="rail" style="color:var(--blue)"><svg class="i"><use href="#server"/></svg></div>
+          <div class="body"><div class="top"><span class="t">Services</span><span class="r">3</span></div><div class="p">bastion, records-db, reports</div></div></div>
+        <div class="gap"></div>
+        <div class="link"><div class="rail" style="color:var(--pink)"><svg class="i"><use href="#trash"/></svg></div>
+          <div class="body" style="padding-bottom:2px"><div class="top"><span class="t">Reset this PC</span></div><div class="p">Removes the config and the files HopRelay created.</div></div></div>
+      </div>
+      <div class="foot"><div><span class="key">&#8593;&#8595;</span>move</div><div><span class="key">&#8629;</span>open step</div><div><span class="key">a</span>add service</div></div>
+    </div>
+
+</div>
+</body>
+</html>

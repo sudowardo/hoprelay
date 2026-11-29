@@ -2,7 +2,7 @@ Describe 'repository hygiene' {
     BeforeAll {
         $repoRoot = Resolve-Path (Join-Path $PSScriptRoot '..\..')
         $files = Get-ChildItem -LiteralPath $repoRoot -Recurse -File | Where-Object {
-            $_.FullName -notmatch '\\.git\\' -and $_.FullName -notmatch '\\.tools\\'
+            $_.FullName -notmatch '\\.git\\' -and $_.FullName -notmatch '\\.tools\\' -and $_.FullName -notmatch '\\gui\\target\\'
         }
     }
 

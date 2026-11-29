@@ -17,6 +17,19 @@ pwsh -NoProfile -File tools/Invoke-Checks.ps1
 
 Tools are pinned in `.tools/` by `tools/Install-DevTools.ps1`. Do not install modules globally.
 
+## GUI
+
+Run Rust checks from `gui/`:
+
+```powershell
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo build --release
+```
+
+During development, the desktop app must only ever be run with `HOPRELAY_HOME` pointing at a temporary directory. Never run it against the real user configuration.
+
 ## Safety constraints
 
 - Never execute real system-changing paths on a development machine: no real firewall, service, ACL, or powercfg changes.

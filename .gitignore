@@ -8,3 +8,4 @@ state.json
 id_*
 known_hosts*
 .env*
+gui/target/
