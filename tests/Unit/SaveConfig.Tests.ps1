@@ -35,6 +35,26 @@ InModuleScope HopRelay {
             @($result.GeneratedFiles) | Should -Contain (Join-Path $script:outDir 'new-gw.conf')
         }
 
+        It 'keeps a target localPort through a save and reload' {
+            $target = [ordered]@{ name = 'bastion'; host = 'bastion.example.com'; port = 22; localPort = 2222 }
+            $gateway = [ordered]@{
+                name = 'lab-gw'
+                host = 'gateway.example.com'
+                port = 22
+                user = 'EXAMPLE\alice'
+                identityFile = (Join-Path $script:testRoot 'id_ed25519')
+                targets = @($target)
+            }
+            # Saved from the shape the bridge hands over: parsed request JSON, not a hashtable.
+            $configObject = ([ordered]@{ schemaVersion = 1; gateways = @($gateway) } | ConvertTo-Json -Depth 10) | ConvertFrom-Json
+            Save-HrConfig -ConfigObject $configObject -ConfigPath $script:configPath -OutputDirectory $script:outDir | Out-Null
+
+            $loaded = @(Import-HrConfig -Path $script:configPath)[0]
+            $loaded.targets[0].localPort | Should -Be 2222
+            ($loaded.targets[0].localPort -is [int]) | Should -BeTrue
+            [IO.File]::ReadAllText((Join-Path $script:outDir 'lab-gw.conf')) | Should -Not -Match '2222'
+        }
+
         It 'leaves an existing config byte-identical and removes tmp when validation fails' {
             $gateway = [ordered]@{
                 name = 'lab-gw'

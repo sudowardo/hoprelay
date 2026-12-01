@@ -161,6 +161,7 @@ mod tests {
                     port: 22,
                     user: Some("ubuntu".to_string()),
                     identity_file: None,
+                    local_port: Some(2222),
                 }],
             }],
         }
@@ -212,6 +213,32 @@ mod tests {
         assert_eq!(gateway["socksPort"], 1080);
         assert_eq!(gateway["targets"].as_array().unwrap().len(), 1);
         assert_eq!(gateway["targets"][0]["port"], 22);
+    }
+
+    #[test]
+    fn save_then_get_config_round_trips_target_local_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = test_bridge(dir.path());
+        let mut config = sample_config(dir.path());
+        config.gateways[0].targets[0].local_port = Some(2222);
+        bridge
+            .call(
+                "SaveConfig",
+                serde_json::json!({ "config": serde_json::to_value(&config).unwrap() }),
+            )
+            .unwrap();
+        let data = bridge.call("GetConfig", serde_json::json!({})).unwrap();
+        assert_eq!(data["gateways"][0]["targets"][0]["localPort"], 2222);
+
+        config.gateways[0].targets[0].local_port = None;
+        bridge
+            .call(
+                "SaveConfig",
+                serde_json::json!({ "config": serde_json::to_value(&config).unwrap() }),
+            )
+            .unwrap();
+        let data = bridge.call("GetConfig", serde_json::json!({})).unwrap();
+        assert!(data["gateways"][0]["targets"][0]["localPort"].is_null());
     }
 
     #[test]
@@ -288,5 +315,101 @@ mod tests {
             .any(|item| item["status"] == "WouldRemove"));
         assert!(dir.path().join("config.json").is_file());
         assert!(dir.path().join("hoprelay.d").join("lab-gw.conf").is_file());
+    }
+
+    #[test]
+    fn new_bundle_without_public_key_fails_with_a_clear_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = test_bridge(dir.path());
+        let config = sample_config(dir.path());
+        bridge
+            .call(
+                "SaveConfig",
+                serde_json::json!({ "config": serde_json::to_value(&config).unwrap() }),
+            )
+            .unwrap();
+        let zip = dir.path().join("bundle.zip");
+        let error = bridge
+            .call(
+                "NewBundle",
+                serde_json::json!({
+                    "clientAddress": "192.0.2.20",
+                    "outputPath": zip.to_string_lossy(),
+                    "keepAwake": false
+                }),
+            )
+            .unwrap_err();
+        assert!(
+            error.to_lowercase().contains("public key"),
+            "the error must name the missing public key, got: {error}"
+        );
+        assert!(!zip.exists());
+    }
+
+    #[test]
+    fn reset_client_removes_config_and_generated_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = test_bridge(dir.path());
+        let config = sample_config(dir.path());
+        bridge
+            .call(
+                "SaveConfig",
+                serde_json::json!({ "config": serde_json::to_value(&config).unwrap() }),
+            )
+            .unwrap();
+        assert!(dir.path().join("config.json").is_file());
+        bridge
+            .call(
+                "ResetClient",
+                serde_json::json!({ "removeKeys": false, "whatIf": false }),
+            )
+            .unwrap();
+        assert!(!dir.path().join("config.json").exists());
+        assert!(!dir.path().join("hoprelay.d").join("lab-gw.conf").exists());
+    }
+
+    #[test]
+    fn reset_client_honours_the_remove_keys_option() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = test_bridge(dir.path());
+        let config = sample_config(dir.path());
+        std::fs::create_dir_all(dir.path().join("keys")).unwrap();
+        let key_file = dir.path().join("keys").join("hoprelay_ed25519");
+        std::fs::write(&key_file, "private key placeholder").unwrap();
+        std::fs::write(
+            dir.path().join("keys").join("hoprelay_ed25519.pub"),
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEexamplekeymaterial= client
+",
+        )
+        .unwrap();
+        bridge
+            .call(
+                "SaveConfig",
+                serde_json::json!({ "config": serde_json::to_value(&config).unwrap() }),
+            )
+            .unwrap();
+        bridge
+            .call(
+                "ResetClient",
+                serde_json::json!({ "removeKeys": false, "whatIf": false }),
+            )
+            .unwrap();
+        assert!(key_file.is_file(), "keys must survive without removeKeys");
+
+        let bridge = test_bridge(dir.path());
+        let config = sample_config(dir.path());
+        bridge
+            .call(
+                "SaveConfig",
+                serde_json::json!({ "config": serde_json::to_value(&config).unwrap() }),
+            )
+            .unwrap();
+        bridge
+            .call(
+                "ResetClient",
+                serde_json::json!({ "removeKeys": true, "whatIf": false }),
+            )
+            .unwrap();
+        assert!(!key_file.exists(), "removeKeys must delete the private key");
     }
 }

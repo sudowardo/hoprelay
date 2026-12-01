@@ -30,6 +30,20 @@ cargo build --release
 
 During development, the desktop app must only ever be run with `HOPRELAY_HOME` pointing at a temporary directory. Never run it against the real user configuration.
 
+To look at the UI without a laptop, use demo mode, which uses built-in sample data and never spawns PowerShell, ssh, or a browser:
+
+```powershell
+$env:HOPRELAY_HOME = (New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid()))).FullName
+$env:HOPRELAY_DEMO = 'restart'          # good | restart | off | vpn | battery
+$env:HOPRELAY_DEMO_TAB = 'relay'        # relay | laptop | setup
+$env:HOPRELAY_SCREENSHOT = "$env:TEMP\hoprelay-shot.png"   # writes a PNG after ~1.5 s and exits
+./target/release/hoprelay.exe
+```
+
+Additional demo knobs: `HOPRELAY_DEMO_SETUP_OPEN=1` opens the bundle step on the Setup tab, and `HOPRELAY_DEMO_CONFIRM=1` shows the shutdown confirmation on the Laptop tab.
+
+Visual changes to the app follow the design language in `.devin/skills/hoprelay-design`; read it before changing layout, spacing, color, or type.
+
 ## Safety constraints
 
 - Never execute real system-changing paths on a development machine: no real firewall, service, ACL, or powercfg changes.

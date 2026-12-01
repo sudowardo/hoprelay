@@ -26,6 +26,43 @@ InModuleScope HopRelay {
             $result[0].name | Should -Be 'lab-gw'
             $result[0].port | Should -Be 22
             $result[0].targets[0].port | Should -Be 22
+            $result[0].targets[0].localPort | Should -Be 2222
+        }
+
+        It 'returns a valid target localPort as an integer and null when it is absent' {
+            Write-ConfigObject @{ schemaVersion=1; gateways=@(@{ name='lab-gw'; host='192.0.2.11'; user='EXAMPLE\alice'; identityFile='~/.ssh/key'; targets=@(@{ name='with-port'; host='bastion.example.com'; localPort=2222 }, @{ name='without-port'; host='db.example.com' }) }) }
+            $targets = @(Import-HrConfig -Path $script:configPath)[0].targets
+            $withPort = $targets | Where-Object { $_.name -eq 'with-port' }
+            $withoutPort = $targets | Where-Object { $_.name -eq 'without-port' }
+            $withPort.localPort | Should -Be 2222
+            ($withPort.localPort -is [int]) | Should -BeTrue
+            (@($withoutPort.PSObject.Properties.Name) -contains 'localPort') | Should -BeTrue
+            ($null -eq $withoutPort.localPort) | Should -BeTrue
+        }
+
+        It 'rejects a localPort that is <label>' -ForEach @(
+            @{ label='below the range'; value=1023 }
+            @{ label='above the range'; value=65536 }
+            @{ label='a string'; value='2222' }
+            @{ label='a fraction'; value=2222.5 }
+            @{ label='a boolean'; value=$true }
+        ) {
+            Write-ConfigObject @{ schemaVersion=1; gateways=@(@{ name='lab-gw'; host='192.0.2.11'; user='EXAMPLE\alice'; identityFile='~/.ssh/key'; targets=@(@{ name='bastion'; host='bastion.example.com'; localPort=$value }) }) }
+            { Import-HrConfig -Path $script:configPath } | Should -Throw "*Invalid localPort for target 'bastion'; expected an integer from 1024 through 65535.*"
+        }
+
+        It 'rejects a localPort shared by two targets of different gateways' {
+            $first = @{ name='gw-a'; host='192.0.2.11'; user='EXAMPLE\alice'; identityFile='~/.ssh/key'; targets=@(@{ name='svc-a'; host='a.example.com'; localPort=2222 }) }
+            $second = @{ name='gw-b'; host='192.0.2.12'; user='EXAMPLE\alice'; identityFile='~/.ssh/key'; targets=@(@{ name='svc-b'; host='b.example.com'; localPort=2222 }) }
+            Write-ConfigObject @{ schemaVersion=1; gateways=@($first, $second) }
+            { Import-HrConfig -Path $script:configPath } | Should -Throw '*Duplicate local port 2222.*'
+        }
+
+        It 'rejects a localPort equal to a socksPort declared on a later gateway' {
+            $first = @{ name='gw-a'; host='192.0.2.11'; user='EXAMPLE\alice'; identityFile='~/.ssh/key'; targets=@(@{ name='svc-a'; host='a.example.com'; localPort=1080 }) }
+            $second = @{ name='gw-b'; host='192.0.2.12'; user='EXAMPLE\alice'; identityFile='~/.ssh/key'; socksPort=1080 }
+            Write-ConfigObject @{ schemaVersion=1; gateways=@($first, $second) }
+            { Import-HrConfig -Path $script:configPath } | Should -Throw '*Duplicate local port 1080.*'
         }
 
         It 'rejects a missing gateway user' {

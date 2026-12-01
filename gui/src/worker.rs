@@ -1,11 +1,12 @@
 use crate::bridge::Bridge;
 use crate::hostkey;
 use crate::keygen;
-use crate::model::{BundleResult, CheckResult, Config, Gateway, GatewayStatus, ResetItem};
+use crate::model::{BundleResult, Config, Gateway, GatewayStatus, ResetItem};
 use crate::paths::AppPaths;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
 
+#[allow(dead_code)]
 pub enum Command {
     LoadConfig,
     SaveConfig(Config),
@@ -17,9 +18,6 @@ pub enum Command {
         keep_awake: bool,
     },
     PollStatus {
-        gateway: Option<String>,
-    },
-    RunDiagnostics {
         gateway: Option<String>,
     },
     ScanHostKey {
@@ -34,6 +32,9 @@ pub enum Command {
     },
     Reset {
         remove_keys: bool,
+    },
+    ShutdownGateway {
+        gateway: Option<String>,
     },
 }
 
@@ -52,12 +53,12 @@ pub enum Event {
     ConfigSaved(Result<Vec<String>, String>),
     KeyGenerated(Result<(), String>),
     BundleCreated(Result<BundleResult, String>),
-    StatusPolled(Result<GatewayStatus, String>),
-    DiagnosticsRun(Result<Vec<CheckResult>, String>),
+    StatusPolled(Result<Box<GatewayStatus>, String>),
     HostKeyScanned(Result<HostKeyInfo, String>),
     HostKeyTrusted(Result<(), String>),
     ResetPreviewed(Result<Vec<ResetItem>, String>),
     ResetDone(Result<Vec<ResetItem>, String>),
+    GatewayShutdown(Result<(), String>),
 }
 
 pub struct Worker {
@@ -115,9 +116,8 @@ fn handle_command(bridge: &Bridge, paths: &AppPaths, command: Command) -> Event 
             output_path,
             keep_awake,
         )),
-        Command::PollStatus { gateway } => Event::StatusPolled(poll_status(bridge, gateway)),
-        Command::RunDiagnostics { gateway } => {
-            Event::DiagnosticsRun(run_diagnostics(bridge, gateway))
+        Command::PollStatus { gateway } => {
+            Event::StatusPolled(poll_status(bridge, gateway).map(Box::new))
         }
         Command::ScanHostKey { host, port } => Event::HostKeyScanned(scan_host_key(host, port)),
         Command::TrustHostKey { line } => {
@@ -128,6 +128,9 @@ fn handle_command(bridge: &Bridge, paths: &AppPaths, command: Command) -> Event 
         }
         Command::Reset { remove_keys } => {
             Event::ResetDone(reset_client(bridge, remove_keys, false))
+        }
+        Command::ShutdownGateway { gateway } => {
+            Event::GatewayShutdown(shutdown_gateway(bridge, gateway))
         }
     }
 }
@@ -208,20 +211,6 @@ fn poll_status(bridge: &Bridge, gateway: Option<String>) -> Result<GatewayStatus
         .ok_or_else(|| "The engine returned no gateway status.".to_string())
 }
 
-fn run_diagnostics(bridge: &Bridge, gateway: Option<String>) -> Result<Vec<CheckResult>, String> {
-    let mut params = serde_json::json!({});
-    if let Some(gateway) = gateway {
-        params["gateway"] = serde_json::Value::String(gateway);
-    }
-    let data = bridge.call("TestPath", params)?;
-    serde_json::from_value(
-        data.get("results")
-            .cloned()
-            .unwrap_or_else(|| serde_json::json!([])),
-    )
-    .map_err(|e| format!("Could not understand diagnostics data: {e}"))
-}
-
 fn scan_host_key(host: String, port: u16) -> Result<HostKeyInfo, String> {
     let line = hostkey::scan(&host, port)?;
     let fingerprint = hostkey::fingerprint(&line)?;
@@ -243,4 +232,21 @@ fn reset_client(
             .unwrap_or_else(|| serde_json::json!([])),
     )
     .map_err(|e| format!("Could not understand reset data: {e}"))
+}
+
+fn shutdown_gateway(bridge: &Bridge, gateway: Option<String>) -> Result<(), String> {
+    let mut params = serde_json::json!({});
+    if let Some(gateway) = gateway {
+        params["gateway"] = serde_json::Value::String(gateway);
+    }
+    let data = bridge.call("ShutdownGateway", params)?;
+    if data
+        .get("requested")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+    {
+        Ok(())
+    } else {
+        Err("The engine did not confirm the shutdown request.".to_string())
+    }
 }

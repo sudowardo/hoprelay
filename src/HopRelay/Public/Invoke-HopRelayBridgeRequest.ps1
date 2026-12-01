@@ -72,20 +72,41 @@ function Invoke-HopRelayBridgeRequest {
                 if ($hasConfigPath) { $statusParams['ConfigPath'] = $configPath }
                 if (& $hasParam 'gateway') { $statusParams['Gateway'] = [string]$params.gateway }
                 $items = @(Get-HopRelayGatewayStatus @statusParams)
-                $mapped = @($items | ForEach-Object {
+                $mapped = @(foreach ($item in $items) {
+                    # Built with @() and stored as a property value so both engines serialize zero or one entry as a JSON array.
+                    $services = @(foreach ($service in @($item.Services)) {
+                        if ($null -ne $service) { [pscustomobject]@{ name = $service.Name; reachable = $service.Reachable } }
+                    })
                     [pscustomobject]@{
-                        gateway = $_.Gateway
-                        state = $_.State
-                        detail = $_.Detail
-                        computerName = $_.ComputerName
-                        batteryPercent = $_.BatteryPercent
-                        onAcPower = $_.OnAcPower
-                        lastBootUtc = $_.LastBootUtc
-                        uptimeSeconds = $_.UptimeSeconds
-                        vpnAdaptersUp = $_.VpnAdaptersUp
-                        temperatureCelsius = $_.TemperatureCelsius
-                        temperatureDetail = $_.TemperatureDetail
-                        collectedAtUtc = $_.CollectedAtUtc
+                        gateway = $item.Gateway
+                        state = $item.State
+                        detail = $item.Detail
+                        computerName = $item.ComputerName
+                        batteryPercent = $item.BatteryPercent
+                        onAcPower = $item.OnAcPower
+                        lastBootUtc = $item.LastBootUtc
+                        uptimeSeconds = $item.UptimeSeconds
+                        vpnAdaptersUp = $item.VpnAdaptersUp
+                        temperatureCelsius = $item.TemperatureCelsius
+                        temperatureDetail = $item.TemperatureDetail
+                        collectedAtUtc = $item.CollectedAtUtc
+                        connectMs = $item.ConnectMs
+                        pendingRestart = $item.PendingRestart
+                        sleepOnAcSeconds = $item.SleepOnAcSeconds
+                        lidActionOnAc = $item.LidActionOnAc
+                        networkKind = $item.NetworkKind
+                        wifiSignalPercent = $item.WifiSignalPercent
+                        cpuPercent = $item.CpuPercent
+                        memoryTotalBytes = $item.MemoryTotalBytes
+                        memoryUsedBytes = $item.MemoryUsedBytes
+                        diskTotalBytes = $item.DiskTotalBytes
+                        diskFreeBytes = $item.DiskFreeBytes
+                        batteryMinutesRemaining = $item.BatteryMinutesRemaining
+                        batteryHealthPercent = $item.BatteryHealthPercent
+                        sshdRunning = $item.SshdRunning
+                        sshdAutomatic = $item.SshdAutomatic
+                        firewallAllowedAddress = $item.FirewallAllowedAddress
+                        services = $services
                     }
                 })
                 $data = [pscustomobject]@{ gateways = @($mapped) }
@@ -118,6 +139,14 @@ function Invoke-HopRelayBridgeRequest {
                     [pscustomobject]@{ path = $_.Path; kind = $_.Kind; status = $_.Status; detail = $_.Detail }
                 })
                 $data = [pscustomobject]@{ items = @($mapped) }
+            }
+            'ShutdownGateway' {
+                # The GUI has already asked the user, and a bridge call has nobody to answer a confirmation prompt.
+                $stopParams = @{ Confirm = $false }
+                if ($hasConfigPath) { $stopParams['ConfigPath'] = $configPath }
+                if (& $hasParam 'gateway') { $stopParams['Gateway'] = [string]$params.gateway }
+                $stop = Stop-HopRelayGateway @stopParams
+                $data = [pscustomobject]@{ gateway = $stop.Gateway; requested = $stop.Requested }
             }
             default { throw "Unknown action '$action'." }
         }

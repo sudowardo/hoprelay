@@ -32,6 +32,14 @@ pub struct Target {
     pub user: Option<String>,
     #[serde(rename = "identityFile", skip_serializing_if = "Option::is_none")]
     pub identity_file: Option<String>,
+    #[serde(rename = "localPort", skip_serializing_if = "Option::is_none")]
+    pub local_port: Option<u16>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct ServiceStatus {
+    pub name: String,
+    pub reachable: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -54,37 +62,67 @@ pub struct GatewayStatus {
     #[serde(rename = "temperatureCelsius")]
     pub temperature_celsius: Option<f64>,
     #[serde(rename = "temperatureDetail")]
+    #[allow(dead_code)]
     pub temperature_detail: Option<String>,
     #[serde(rename = "collectedAtUtc")]
+    #[allow(dead_code)]
     pub collected_at_utc: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct CheckResult {
-    pub gateway: String,
-    pub target: Option<String>,
-    pub check: String,
-    pub status: String,
-    pub detail: Option<String>,
-    #[serde(rename = "likelyCause")]
-    pub likely_cause: Option<String>,
+    #[serde(rename = "connectMs", default)]
+    pub connect_ms: Option<u32>,
+    #[serde(rename = "pendingRestart", default)]
+    pub pending_restart: Option<bool>,
+    #[serde(rename = "sleepOnAcSeconds", default)]
+    pub sleep_on_ac_seconds: Option<u32>,
+    #[serde(rename = "lidActionOnAc", default)]
+    pub lid_action_on_ac: Option<u32>,
+    #[serde(rename = "networkKind", default)]
+    pub network_kind: Option<String>,
+    #[serde(rename = "wifiSignalPercent", default)]
+    pub wifi_signal_percent: Option<u8>,
+    #[serde(rename = "cpuPercent", default)]
+    pub cpu_percent: Option<u8>,
+    #[serde(rename = "memoryTotalBytes", default)]
+    pub memory_total_bytes: Option<u64>,
+    #[serde(rename = "memoryUsedBytes", default)]
+    pub memory_used_bytes: Option<u64>,
+    #[serde(rename = "diskTotalBytes", default)]
+    pub disk_total_bytes: Option<u64>,
+    #[serde(rename = "diskFreeBytes", default)]
+    pub disk_free_bytes: Option<u64>,
+    #[serde(rename = "batteryMinutesRemaining", default)]
+    pub battery_minutes_remaining: Option<u32>,
+    #[serde(rename = "batteryHealthPercent", default)]
+    pub battery_health_percent: Option<u8>,
+    #[serde(rename = "sshdRunning", default)]
+    pub sshd_running: Option<bool>,
+    #[serde(rename = "sshdAutomatic", default)]
+    pub sshd_automatic: Option<bool>,
+    #[serde(rename = "firewallAllowedAddress", default)]
+    pub firewall_allowed_address: Option<String>,
+    #[serde(default)]
+    pub services: Vec<ServiceStatus>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct ResetItem {
     pub path: String,
+    #[allow(dead_code)]
     pub kind: String,
     pub status: String,
+    #[allow(dead_code)]
     pub detail: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct BundleResult {
     pub path: String,
+    #[allow(dead_code)]
     pub gateway: String,
     #[serde(rename = "allowedClientAddress")]
+    #[allow(dead_code)]
     pub allowed_client_address: String,
     #[serde(rename = "keepAwake")]
+    #[allow(dead_code)]
     pub keep_awake: bool,
 }
 
@@ -121,6 +159,7 @@ pub fn valid_socks_port(value: u16) -> bool {
     value >= 1024
 }
 
+#[allow(dead_code)]
 pub fn format_uptime(seconds: i64) -> String {
     let minutes = seconds.max(0) / 60;
     let days = minutes / 1440;
@@ -163,6 +202,7 @@ mod tests {
             port: 22,
             user: None,
             identity_file: None,
+            local_port: None,
         };
         let target_json = serde_json::to_value(&target).unwrap();
         assert!(target_json.get("user").is_none());
@@ -208,5 +248,228 @@ mod tests {
         assert_eq!(format_uptime(59 * 60), "59m");
         assert_eq!(format_uptime(24 * 3600 + 5 * 60), "1d 0h 5m");
         assert_eq!(format_uptime(3 * 86400 + 4 * 3600 + 12 * 60), "3d 4h 12m");
+    }
+
+    #[test]
+    fn target_local_port_round_trips_and_omits_when_absent() {
+        let without: Target = serde_json::from_value(serde_json::json!({
+            "name": "bastion",
+            "host": "bastion.example.com",
+            "port": 22
+        }))
+        .unwrap();
+        assert_eq!(without.local_port, None);
+        assert!(serde_json::to_value(&without)
+            .unwrap()
+            .get("localPort")
+            .is_none());
+
+        let with: Target = serde_json::from_value(serde_json::json!({
+            "name": "bastion",
+            "host": "bastion.example.com",
+            "port": 22,
+            "localPort": 2222
+        }))
+        .unwrap();
+        assert_eq!(with.local_port, Some(2222));
+        assert_eq!(
+            serde_json::to_value(&with).unwrap()["localPort"],
+            serde_json::json!(2222)
+        );
+    }
+
+    #[test]
+    fn sparse_status_json_parses_with_none_and_empty_services() {
+        let status: GatewayStatus = serde_json::from_value(serde_json::json!({
+            "gateway": "hp-laptop",
+            "state": "Unreachable",
+            "detail": "192.0.2.11:22",
+            "computerName": null,
+            "batteryPercent": null,
+            "onAcPower": null,
+            "lastBootUtc": null,
+            "uptimeSeconds": null,
+            "vpnAdaptersUp": null,
+            "temperatureCelsius": null,
+            "temperatureDetail": null,
+            "collectedAtUtc": null
+        }))
+        .unwrap();
+        assert_eq!(status.pending_restart, None);
+        assert_eq!(status.cpu_percent, None);
+        assert!(status.services.is_empty());
+    }
+
+    #[test]
+    fn full_contract_status_json_parses() {
+        let status: GatewayStatus = serde_json::from_value(serde_json::json!({
+            "gateway": "hp-laptop",
+            "state": "Online",
+            "detail": null,
+            "computerName": "HP-250-G9",
+            "batteryPercent": 64,
+            "onAcPower": false,
+            "lastBootUtc": "2026-11-23T09:12:00.0000000Z",
+            "uptimeSeconds": 273600,
+            "vpnAdaptersUp": 1,
+            "temperatureCelsius": 47.0,
+            "temperatureDetail": null,
+            "collectedAtUtc": "2026-11-29T18:00:00.0000000Z",
+            "connectMs": 12,
+            "pendingRestart": true,
+            "sleepOnAcSeconds": 0,
+            "lidActionOnAc": 0,
+            "networkKind": "Wi-Fi",
+            "wifiSignalPercent": 78,
+            "cpuPercent": 12,
+            "memoryTotalBytes": 17179869184_u64,
+            "memoryUsedBytes": 6549825126_u64,
+            "diskTotalBytes": 512110190592_u64,
+            "diskFreeBytes": 227633876992_u64,
+            "batteryMinutesRemaining": 130,
+            "batteryHealthPercent": 86,
+            "sshdRunning": true,
+            "sshdAutomatic": true,
+            "firewallAllowedAddress": "192.0.2.20",
+            "services": [{ "name": "reports", "reachable": false }]
+        }))
+        .unwrap();
+        assert_eq!(status.connect_ms, Some(12));
+        assert_eq!(status.pending_restart, Some(true));
+        assert_eq!(status.network_kind.as_deref(), Some("Wi-Fi"));
+        assert_eq!(status.services[0].name, "reports");
+        assert!(!status.services[0].reachable);
+    }
+}
+
+#[cfg(test)]
+mod bridge_contract_tests {
+    use super::*;
+
+    // The fixture mirrors tests/Unit/StatusContract.Tests.ps1: both sides pin the same key set,
+    // so a renamed field on either side of the bridge fails one of the two test suites.
+    const FIXTURE: &str = include_str!("../../tests/Unit/Fixtures/status-bridge.json");
+
+    #[test]
+    fn bridge_fixture_keys_match_the_rust_model_exactly() {
+        let value: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+        let object = value.as_object().unwrap();
+        let mut json_keys: Vec<&str> = object.keys().map(String::as_str).collect();
+        json_keys.sort_unstable();
+
+        // GatewayStatus is deserialize-only, so the model side of the comparison is the
+        // explicit key list below; it must match the struct field for field.
+        let mut model_keys: Vec<&str> = vec![
+            "gateway",
+            "state",
+            "detail",
+            "computerName",
+            "batteryPercent",
+            "onAcPower",
+            "lastBootUtc",
+            "uptimeSeconds",
+            "vpnAdaptersUp",
+            "temperatureCelsius",
+            "temperatureDetail",
+            "collectedAtUtc",
+            "connectMs",
+            "pendingRestart",
+            "sleepOnAcSeconds",
+            "lidActionOnAc",
+            "networkKind",
+            "wifiSignalPercent",
+            "cpuPercent",
+            "memoryTotalBytes",
+            "memoryUsedBytes",
+            "diskTotalBytes",
+            "diskFreeBytes",
+            "batteryMinutesRemaining",
+            "batteryHealthPercent",
+            "sshdRunning",
+            "sshdAutomatic",
+            "firewallAllowedAddress",
+            "services",
+        ];
+        model_keys.sort_unstable();
+
+        assert_eq!(
+            json_keys, model_keys,
+            "the bridge fixture keys and the Rust GatewayStatus keys must be the same set"
+        );
+
+        let status: GatewayStatus = serde_json::from_str(FIXTURE).unwrap();
+        assert_eq!(status.gateway, "hp-laptop");
+    }
+
+    #[test]
+    fn bridge_fixture_deserializes_with_every_reading_populated() {
+        let status: GatewayStatus = serde_json::from_str(FIXTURE).unwrap();
+        assert_eq!(status.gateway, "hp-laptop");
+        assert_eq!(status.state, "Online");
+        assert_eq!(status.computer_name.as_deref(), Some("HP-250-G9"));
+        assert_eq!(status.battery_percent, Some(64));
+        assert_eq!(status.on_ac_power, Some(false));
+        assert!(status.last_boot_utc.is_some());
+        assert_eq!(status.uptime_seconds, Some(280800));
+        assert_eq!(status.vpn_adapters_up, Some(1));
+        assert!(status.temperature_detail.is_some());
+        assert!(status.collected_at_utc.is_some());
+        assert_eq!(status.connect_ms, Some(12));
+        assert_eq!(status.pending_restart, Some(true));
+        assert_eq!(status.sleep_on_ac_seconds, Some(0));
+        assert_eq!(status.lid_action_on_ac, Some(0));
+        assert_eq!(status.network_kind.as_deref(), Some("Wi-Fi"));
+        assert_eq!(status.wifi_signal_percent, Some(78));
+        assert_eq!(status.cpu_percent, Some(12));
+        assert!(status.memory_total_bytes.unwrap_or(0) > 0);
+        assert!(status.memory_used_bytes.unwrap_or(0) > 0);
+        assert!(status.disk_total_bytes.unwrap_or(0) > 0);
+        assert!(status.disk_free_bytes.unwrap_or(0) > 0);
+        assert_eq!(status.battery_minutes_remaining, Some(130));
+        assert_eq!(status.battery_health_percent, Some(86));
+        assert_eq!(status.sshd_running, Some(true));
+        assert_eq!(status.sshd_automatic, Some(true));
+        assert_eq!(
+            status.firewall_allowed_address.as_deref(),
+            Some("192.0.2.20")
+        );
+        assert_eq!(status.services.len(), 2);
+        assert_eq!(status.services[0].name, "bastion");
+        assert!(status.services[0].reachable);
+        assert!(!status.services[1].reachable);
+    }
+}
+
+#[cfg(test)]
+mod validation_tests {
+    use super::*;
+
+    #[test]
+    fn field_validators_cover_every_setup_field() {
+        assert!(valid_alias("hp-laptop"));
+        assert!(valid_alias("a"));
+        assert!(!valid_alias(""));
+        assert!(!valid_alias("Bad-Name"));
+        assert!(!valid_alias("-leading-dash"));
+        assert!(!valid_alias("white space"));
+
+        assert!(valid_host("192.0.2.11"));
+        assert!(valid_host("bastion.example.com"));
+        assert!(!valid_host(""));
+        assert!(!valid_host("two words"));
+
+        assert!(valid_required_user("EXAMPLE\\alice"));
+        assert!(!valid_required_user(""));
+        assert!(valid_optional_user(""));
+        assert!(valid_optional_user("ubuntu"));
+        assert!(!valid_optional_user("two words"));
+
+        assert!(valid_port(1));
+        assert!(valid_port(22));
+        assert!(!valid_port(0));
+
+        assert!(valid_socks_port(1024));
+        assert!(valid_socks_port(1080));
+        assert!(!valid_socks_port(1023));
     }
 }

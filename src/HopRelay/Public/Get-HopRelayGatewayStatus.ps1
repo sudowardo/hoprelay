@@ -25,21 +25,40 @@ function Get-HopRelayGatewayStatus {
             TemperatureCelsius = $null
             TemperatureDetail = $null
             CollectedAtUtc = $null
+            ConnectMs = $null
+            PendingRestart = $null
+            SleepOnAcSeconds = $null
+            LidActionOnAc = $null
+            NetworkKind = $null
+            WifiSignalPercent = $null
+            CpuPercent = $null
+            MemoryTotalBytes = $null
+            MemoryUsedBytes = $null
+            DiskTotalBytes = $null
+            DiskFreeBytes = $null
+            BatteryMinutesRemaining = $null
+            BatteryHealthPercent = $null
+            SshdRunning = $null
+            SshdAutomatic = $null
+            FirewallAllowedAddress = $null
+            Services = @()
         }
 
-        if (-not (Test-HrTcpPort -HostName $gw.host -Port $gw.port -TimeoutMilliseconds 3000)) {
+        $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+        $portAnswered = Test-HrTcpPort -HostName $gw.host -Port $gw.port -TimeoutMilliseconds 3000
+        $stopwatch.Stop()
+        if (-not $portAnswered) {
             $status.State = 'Unreachable'
             $status.Detail = "$($gw.host):$($gw.port)"
             $results += $status
             continue
         }
 
+        $status.ConnectMs = [int]$stopwatch.ElapsedMilliseconds
         $status.CollectedAtUtc = [DateTime]::UtcNow.ToString('o')
-        $remoteScript = Get-HrStatusRemoteScript -VpnAdapterPattern $gw.vpnAdapterPattern
-        $encoded = ConvertTo-HrEncodedCommand -Script $remoteScript
-        $remoteCommand = "powershell -NoProfile -NonInteractive -EncodedCommand $encoded"
+        $remoteScript = Get-HrStatusRemoteScript -VpnAdapterPattern $gw.vpnAdapterPattern -Targets @($gw.targets)
         try {
-            $ssh = Invoke-HrSsh -Gateway $gw -RemoteCommand $remoteCommand
+            $ssh = Invoke-HrSsh -Gateway $gw -RemoteCommand (Get-HrStdinScriptCommand) -StandardInput $remoteScript
         }
         catch {
             $ssh = [pscustomobject]@{ ExitCode=1; StdOut=''; StdErr=$_.Exception.Message }
@@ -85,6 +104,25 @@ function Get-HopRelayGatewayStatus {
         $status.VpnAdaptersUp = $parsed.vpnAdaptersUp
         $status.TemperatureCelsius = $parsed.temperatureCelsius
         $status.TemperatureDetail = $parsed.temperatureDetail
+        # A gateway answering with an older or partial payload simply lacks these properties, which reads as null.
+        $status.PendingRestart = $parsed.pendingRestart
+        $status.SleepOnAcSeconds = $parsed.sleepOnAcSeconds
+        $status.LidActionOnAc = $parsed.lidActionOnAc
+        $status.NetworkKind = $parsed.networkKind
+        $status.WifiSignalPercent = $parsed.wifiSignalPercent
+        $status.CpuPercent = $parsed.cpuPercent
+        $status.MemoryTotalBytes = $parsed.memoryTotalBytes
+        $status.MemoryUsedBytes = $parsed.memoryUsedBytes
+        $status.DiskTotalBytes = $parsed.diskTotalBytes
+        $status.DiskFreeBytes = $parsed.diskFreeBytes
+        $status.BatteryMinutesRemaining = $parsed.batteryMinutesRemaining
+        $status.BatteryHealthPercent = $parsed.batteryHealthPercent
+        $status.SshdRunning = $parsed.sshdRunning
+        $status.SshdAutomatic = $parsed.sshdAutomatic
+        $status.FirewallAllowedAddress = $parsed.firewallAllowedAddress
+        $status.Services = @(foreach ($service in @($parsed.services)) {
+            if ($null -ne $service) { [pscustomobject]@{ Name = [string]$service.name; Reachable = ($service.reachable -eq $true) } }
+        })
         $results += $status
     }
     return $results

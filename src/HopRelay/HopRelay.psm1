@@ -12,5 +12,6 @@ Export-ModuleMember -Function @(
     'New-HopRelayGatewayBundle',
     'Invoke-HopRelayBundle',
     'Reset-HopRelayClient',
-    'Invoke-HopRelayBridgeRequest'
+    'Invoke-HopRelayBridgeRequest',
+    'Stop-HopRelayGateway'
 )

@@ -146,6 +146,81 @@ InModuleScope HopRelay {
             $response.data.gateways[0].temperatureDetail | Should -Be 'No ACPI thermal zone is exposed.'
         }
 
+        It 'serializes services as a JSON array for <label>' -ForEach @(
+            @{ label='no service'; count=0 }
+            @{ label='exactly one service'; count=1 }
+            @{ label='two services'; count=2 }
+        ) {
+            $script:statusServices = @()
+            if ($count -ge 1) { $script:statusServices += [pscustomobject]@{ Name='bastion'; Reachable=$true } }
+            if ($count -ge 2) { $script:statusServices += [pscustomobject]@{ Name='db'; Reachable=$false } }
+            Mock Get-HopRelayGatewayStatus {
+                return @([pscustomobject]@{
+                    Gateway='lab-gw'; State='Online'; Detail=$null; ComputerName='GW01'; BatteryPercent=90; OnAcPower=$true;
+                    LastBootUtc=$null; UptimeSeconds=100; VpnAdaptersUp=1; TemperatureCelsius=$null; TemperatureDetail=$null; CollectedAtUtc=$null;
+                    ConnectMs=12; PendingRestart=$false; SleepOnAcSeconds=0; LidActionOnAc=1; NetworkKind='Wi-Fi'; WifiSignalPercent=72; CpuPercent=13;
+                    MemoryTotalBytes=17179869184; MemoryUsedBytes=8589934592; DiskTotalBytes=512110190592; DiskFreeBytes=128027547648;
+                    BatteryMinutesRemaining=$null; BatteryHealthPercent=88; SshdRunning=$true; SshdAutomatic=$false; FirewallAllowedAddress='192.0.2.20';
+                    Services=$script:statusServices
+                })
+            }
+            $request = [ordered]@{ action='GetStatus'; params=[ordered]@{ configPath=$script:configPath } }
+            $raw = Invoke-HopRelayBridgeRequest -RequestJson ($request | ConvertTo-Json -Depth 8 -Compress)
+            $raw.Contains('"services":[') | Should -BeTrue
+            if ($count -eq 0) { $raw.Contains('"services":[]') | Should -BeTrue }
+            if ($count -ge 1) { $raw.Contains('"services":[{"name":"bastion","reachable":true}') | Should -BeTrue }
+            $gateway = ($raw | ConvertFrom-Json).data.gateways[0]
+            @($gateway.services).Count | Should -Be $count
+        }
+
+        It 'emits every extended GetStatus field under its contract name' {
+            Mock Get-HopRelayGatewayStatus {
+                return @([pscustomobject]@{
+                    Gateway='lab-gw'; State='Online'; Detail=$null; ComputerName='GW01'; BatteryPercent=90; OnAcPower=$true;
+                    LastBootUtc=$null; UptimeSeconds=100; VpnAdaptersUp=1; TemperatureCelsius=$null; TemperatureDetail=$null; CollectedAtUtc=$null;
+                    ConnectMs=12; PendingRestart=$true; SleepOnAcSeconds=0; LidActionOnAc=1; NetworkKind='Wi-Fi'; WifiSignalPercent=72; CpuPercent=13;
+                    MemoryTotalBytes=17179869184; MemoryUsedBytes=8589934592; DiskTotalBytes=512110190592; DiskFreeBytes=128027547648;
+                    BatteryMinutesRemaining=95; BatteryHealthPercent=88; SshdRunning=$true; SshdAutomatic=$false; FirewallAllowedAddress='192.0.2.20';
+                    Services=@()
+                })
+            }
+            $request = [ordered]@{ action='GetStatus'; params=[ordered]@{ configPath=$script:configPath } }
+            $raw = Invoke-HopRelayBridgeRequest -RequestJson ($request | ConvertTo-Json -Depth 8 -Compress)
+            foreach ($fragment in @(
+                '"connectMs":12', '"pendingRestart":true', '"sleepOnAcSeconds":0', '"lidActionOnAc":1', '"networkKind":"Wi-Fi"', '"wifiSignalPercent":72',
+                '"cpuPercent":13', '"memoryTotalBytes":17179869184', '"memoryUsedBytes":8589934592', '"diskTotalBytes":512110190592', '"diskFreeBytes":128027547648',
+                '"batteryMinutesRemaining":95', '"batteryHealthPercent":88', '"sshdRunning":true', '"sshdAutomatic":false', '"firewallAllowedAddress":"192.0.2.20"'
+            )) {
+                $raw.Contains($fragment) | Should -BeTrue -Because $fragment
+            }
+        }
+
+        It 'shuts the gateway down through ShutdownGateway without prompting' {
+            $script:shutdownCommands = @()
+            Mock Invoke-HrSsh {
+                param($Gateway, $RemoteCommand)
+                $script:shutdownCommands += $RemoteCommand
+                return [pscustomobject]@{ ExitCode=0; StdOut=''; StdErr='' }
+            }
+            $request = [ordered]@{ action='ShutdownGateway'; params=[ordered]@{ gateway='lab-gw'; configPath=$script:configPath } }
+            $raw = Invoke-HopRelayBridgeRequest -RequestJson ($request | ConvertTo-Json -Depth 8 -Compress)
+            $raw.Contains('"requested":true') | Should -BeTrue
+            $response = $raw | ConvertFrom-Json
+            $response.ok | Should -BeTrue
+            $response.data.gateway | Should -Be 'lab-gw'
+            $response.data.requested | Should -BeTrue
+            $script:shutdownCommands.Count | Should -Be 1
+            $script:shutdownCommands[0] | Should -Match 'shutdown /s /t 5'
+        }
+
+        It 'returns ok false with the ssh error text when ShutdownGateway fails' {
+            Mock Invoke-HrSsh { [pscustomobject]@{ ExitCode=255; StdOut=''; StdErr="Permission denied (publickey).`r`n" } }
+            $request = [ordered]@{ action='ShutdownGateway'; params=[ordered]@{ configPath=$script:configPath } }
+            $response = Invoke-HopRelayBridgeRequest -RequestJson ($request | ConvertTo-Json -Depth 8 -Compress) | ConvertFrom-Json
+            $response.ok | Should -BeFalse
+            $response.error | Should -Be 'Permission denied (publickey).'
+        }
+
         It 'maps TestPath results to camelCase keys' {
             $script:testPathCall = $null
             Mock Test-HopRelay {

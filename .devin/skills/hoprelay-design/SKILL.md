@@ -5,7 +5,7 @@ description: How HopRelay's desktop app (gui/) applies the ar-dark-minimal-ui de
 
 # HopRelay: how the design language applies
 
-Read the global skill `ar-dark-minimal-ui` first: it is the language, and this file only says how HopRelay uses it. `reference.html`, next to this file, is the approved visual reference; open it in a browser before changing anything visual. The egui app does not implement any of this yet.
+Read the global skill `ar-dark-minimal-ui` first: it is the language, and this file only says how HopRelay uses it. `reference.html`, next to this file, is the approved visual reference; open it in a browser before changing anything visual. The egui app in `gui/` implements it; `docs/images/` holds captures of the real app.
 
 ## Approval status
 
@@ -73,7 +73,7 @@ The Laptop tab has a Shut down button beside the headline, with no shortcut, con
 
 English in the app. "Browser", not "SOCKS tunnel"; "Delay from this PC", not "RTT". In mockups and docs use only RFC 5737 addresses, `127.0.0.1` and `example.com`; the repo's hygiene test fails on real ones.
 
-## egui notes (plan, not tested)
+## egui notes
 
 - Pure black visuals with no panel strokes or shadows; rows are custom painted.
 - The rail, switch and keycaps are painter shapes. Request repaints for moving dots only while a link is alive and the window is visible.

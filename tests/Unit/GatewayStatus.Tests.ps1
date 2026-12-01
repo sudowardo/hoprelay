@@ -23,8 +23,8 @@ InModuleScope HopRelay {
             $script:sshCalls = @()
             Mock Test-HrTcpPort { $script:tcpResult }
             Mock Invoke-HrSsh {
-                param($Gateway, $RemoteCommand)
-                $script:sshCalls += @{ Gateway=$Gateway; RemoteCommand=$RemoteCommand }
+                param($Gateway, $RemoteCommand, $StandardInput)
+                $script:sshCalls += @{ Gateway=$Gateway; RemoteCommand=$RemoteCommand; StandardInput=$StandardInput; HasStandardInput=$PSBoundParameters.ContainsKey('StandardInput') }
                 if ($script:sshThrow) { throw $script:sshThrow }
                 return $script:sshResult
             }
@@ -46,6 +46,9 @@ InModuleScope HopRelay {
             $result[0].TemperatureCelsius | Should -BeNullOrEmpty
             $result[0].TemperatureDetail | Should -BeNullOrEmpty
             $result[0].CollectedAtUtc | Should -BeNullOrEmpty
+            ($null -eq $result[0].ConnectMs) | Should -BeTrue
+            ($result[0].Services -is [array]) | Should -BeTrue
+            $result[0].Services.Count | Should -Be 0
             Should -Not -Invoke Invoke-HrSsh
         }
 
@@ -62,6 +65,13 @@ InModuleScope HopRelay {
             $result = @(Get-HopRelayGatewayStatus -ConfigPath $script:configPath)[0]
             $result.State | Should -Be 'AuthFailed'
             $result.Detail | Should -Be 'Permission denied (publickey).'
+        }
+
+        It 'reports ConnectMs as a non-negative integer whenever the port answered, even when ssh then fails' {
+            $result = @(Get-HopRelayGatewayStatus -ConfigPath $script:configPath)[0]
+            $result.State | Should -Be 'Error'
+            ($result.ConnectMs -is [int]) | Should -BeTrue
+            $result.ConnectMs | Should -BeGreaterOrEqual 0
         }
 
         It 'maps other nonzero exits and thrown ssh errors to Error' {
@@ -94,6 +104,67 @@ InModuleScope HopRelay {
             $result.TemperatureDetail | Should -BeNullOrEmpty
         }
 
+        It 'leaves the extended fields null and Services empty when an older gateway answers with the original fields only' {
+            $script:sshResult = [pscustomobject]@{
+                ExitCode = 0
+                StdOut = '{"computerName":"GW01","batteryPercent":87,"onAcPower":true,"lastBootUtc":"2026-01-02T03:04:05.0000000Z","uptimeSeconds":1234,"vpnAdaptersUp":2,"temperatureCelsius":null,"temperatureDetail":null}'
+                StdErr = ''
+            }
+            $result = @(Get-HopRelayGatewayStatus -ConfigPath $script:configPath)[0]
+            $result.State | Should -Be 'Online'
+            foreach ($name in @('PendingRestart','SleepOnAcSeconds','LidActionOnAc','NetworkKind','WifiSignalPercent','CpuPercent','MemoryTotalBytes','MemoryUsedBytes','DiskTotalBytes','DiskFreeBytes','BatteryMinutesRemaining','BatteryHealthPercent','SshdRunning','SshdAutomatic','FirewallAllowedAddress')) {
+                ($null -eq $result.$name) | Should -BeTrue -Because $name
+            }
+            ($result.Services -is [array]) | Should -BeTrue
+            $result.Services.Count | Should -Be 0
+        }
+
+        It 'is Online with every other reading null when the gateway could only read its computer name' {
+            $script:sshResult = [pscustomobject]@{ ExitCode=0; StdOut='{"computerName":"GW01"}'; StdErr='' }
+            $result = @(Get-HopRelayGatewayStatus -ConfigPath $script:configPath)[0]
+            $result.State | Should -Be 'Online'
+            $result.ComputerName | Should -Be 'GW01'
+            $always = @('Gateway','State','ComputerName','CollectedAtUtc','ConnectMs','Services')
+            $readings = @($result.PSObject.Properties.Name | Where-Object { $always -notcontains $_ })
+            $readings.Count | Should -Be 23
+            foreach ($name in $readings) {
+                ($null -eq $result.$name) | Should -BeTrue -Because $name
+            }
+            ($result.Services -is [array]) | Should -BeTrue
+            $result.Services.Count | Should -Be 0
+        }
+
+        It 'maps every extended field from successful JSON output' {
+            $script:sshResult = [pscustomobject]@{
+                ExitCode = 0
+                StdOut = '{"computerName":"GW01","pendingRestart":true,"sleepOnAcSeconds":0,"lidActionOnAc":1,"networkKind":"Wi-Fi","wifiSignalPercent":72,"cpuPercent":13,"memoryTotalBytes":17179869184,"memoryUsedBytes":8589934592,"diskTotalBytes":512110190592,"diskFreeBytes":128027547648,"batteryMinutesRemaining":95,"batteryHealthPercent":88,"sshdRunning":true,"sshdAutomatic":false,"firewallAllowedAddress":"192.0.2.20","services":[{"name":"bastion","reachable":true}]}'
+                StdErr = ''
+            }
+            $result = @(Get-HopRelayGatewayStatus -ConfigPath $script:configPath)[0]
+            $result.State | Should -Be 'Online'
+            $result.PendingRestart | Should -BeTrue
+            $result.SleepOnAcSeconds | Should -Be 0
+            ($null -eq $result.SleepOnAcSeconds) | Should -BeFalse
+            $result.LidActionOnAc | Should -Be 1
+            $result.NetworkKind | Should -Be 'Wi-Fi'
+            $result.WifiSignalPercent | Should -Be 72
+            $result.CpuPercent | Should -Be 13
+            $result.MemoryTotalBytes | Should -Be 17179869184
+            $result.MemoryUsedBytes | Should -Be 8589934592
+            $result.DiskTotalBytes | Should -Be 512110190592
+            $result.DiskFreeBytes | Should -Be 128027547648
+            $result.BatteryMinutesRemaining | Should -Be 95
+            $result.BatteryHealthPercent | Should -Be 88
+            $result.SshdRunning | Should -BeTrue
+            $result.SshdAutomatic | Should -BeFalse
+            ($null -eq $result.SshdAutomatic) | Should -BeFalse
+            $result.FirewallAllowedAddress | Should -Be '192.0.2.20'
+            ($result.Services -is [array]) | Should -BeTrue
+            $result.Services.Count | Should -Be 1
+            $result.Services[0].Name | Should -Be 'bastion'
+            $result.Services[0].Reachable | Should -BeTrue
+        }
+
         It 'parses the JSON line when stdout is preceded by noise' {
             $jsonLine = '{"computerName":"GW02","batteryPercent":null,"onAcPower":false,"lastBootUtc":null,"uptimeSeconds":null,"vpnAdaptersUp":null,"temperatureCelsius":41.5,"temperatureDetail":null}'
             $script:sshResult = [pscustomobject]@{
@@ -115,33 +186,85 @@ InModuleScope HopRelay {
             $result.Detail | Should -Match 'this is not json'
         }
 
-        It 'sends the exact remote script as the encoded command' {
+        It 'sends the script on stdin and only a short stdin-reading stub on the command line' {
+            $target = [ordered]@{ name='bastion'; host='bastion.example.com'; port=2200 }
+            $gateway = [ordered]@{ name='lab-gw'; host='192.0.2.11'; port=22; user='EXAMPLE\alice'; identityFile=(Join-Path $script:testRoot 'id_ed25519'); vpnAdapterPattern='Fortinet*'; targets=@($target) }
+            Write-HrUtf8NoBomFile -Path $script:configPath -Content ([ordered]@{ schemaVersion=1; gateways=@($gateway) } | ConvertTo-Json -Depth 10)
             $script:sshResult = [pscustomobject]@{ ExitCode=0; StdOut='{"computerName":"GW01"}'; StdErr='' }
             Get-HopRelayGatewayStatus -ConfigPath $script:configPath | Out-Null
             $script:sshCalls.Count | Should -Be 1
-            if ($script:sshCalls[0].RemoteCommand -notmatch '^powershell -NoProfile -NonInteractive -EncodedCommand (\S+)$') {
-                throw "Unexpected remote command: $($script:sshCalls[0].RemoteCommand)"
+            $call = $script:sshCalls[0]
+            # sshd hands the command to cmd.exe, which cannot take more than 8191 characters.
+            $call.RemoteCommand.Length | Should -BeLessThan 2000
+            if ($call.RemoteCommand -notmatch '^powershell -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand (\S+)$') {
+                throw "Unexpected remote command: $($call.RemoteCommand)"
             }
-            $encoded = $Matches[1]
-            $decoded = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($encoded))
-            $decoded | Should -BeExactly (Get-HrStatusRemoteScript -VpnAdapterPattern 'Fortinet*')
+            $decoded = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($Matches[1]))
+            $decoded | Should -Match 'StreamReader\(\[Console\]::OpenStandardInput\(\), \(New-Object System\.Text\.UTF8Encoding \$false\)\)\)\.ReadToEnd\(\)'
+            # Setting the console encoding throws in a process without a console.
+            $decoded | Should -Not -Match 'InputEncoding'
+            # Without this the remote stderr comes back wrapped in CLIXML progress records.
+            $decoded | Should -Match "^\`$ProgressPreference = 'SilentlyContinue'; "
+            $call.HasStandardInput | Should -BeTrue
+            $expectedTarget = [pscustomobject]@{ name='bastion'; host='bastion.example.com'; port=2200 }
+            $call.StandardInput | Should -BeExactly (Get-HrStatusRemoteScript -VpnAdapterPattern 'Fortinet*' -Targets @($expectedTarget))
+            $call.StandardInput.Contains("@{ name = 'bastion'; host = 'bastion.example.com'; port = 2200 }") | Should -BeTrue
         }
     }
 
     Describe 'Get-HrStatusRemoteScript' {
-        It 'parses without syntax errors and escapes the VPN adapter pattern' {
-            $script = Get-HrStatusRemoteScript -VpnAdapterPattern "O'Brien*"
-            $tokens = $null
-            $parseErrors = $null
-            [void][System.Management.Automation.Language.Parser]::ParseInput($script, [ref]$tokens, [ref]$parseErrors)
-            @($parseErrors).Count | Should -Be 0
-            $script.Contains("O''Brien*") | Should -BeTrue
-            $script.Contains('Get-NetAdapter') | Should -BeTrue
+        BeforeAll {
+            function Get-ScriptParseErrorCount {
+                param([string]$Script)
+                $tokens = $null
+                $parseErrors = $null
+                [void][System.Management.Automation.Language.Parser]::ParseInput($Script, [ref]$tokens, [ref]$parseErrors)
+                return @($parseErrors).Count
+            }
+            $script:targetA = [pscustomobject]@{ name='bastion'; host='bastion.example.com'; port=22 }
+            $script:targetB = [pscustomobject]@{ name='db'; host='192.0.2.50'; port=5432 }
         }
 
-        It 'omits Get-NetAdapter when no pattern is supplied' {
+        It 'parses without syntax errors and leaves no placeholder for <label>' -ForEach @(
+            @{ label='no targets'; names=@() }
+            @{ label='one target'; names=@('a') }
+            @{ label='several targets'; names=@('a','b') }
+        ) {
+            $targets = @()
+            if ($names -contains 'a') { $targets += $script:targetA }
+            if ($names -contains 'b') { $targets += $script:targetB }
+            $script = Get-HrStatusRemoteScript -VpnAdapterPattern 'Fortinet*' -Targets $targets
+            { [scriptblock]::Create($script) } | Should -Not -Throw
+            Get-ScriptParseErrorCount -Script $script | Should -Be 0
+            $script | Should -Not -Match '__[A-Z_]+__'
+            ([regex]::Matches($script, "@\{ name = '")).Count | Should -Be $targets.Count
+        }
+
+        It 'embeds a VPN pattern and a target host containing single quotes as doubled literals' {
+            $target = [pscustomobject]@{ name='bastion'; host="it's.example.com"; port=22 }
+            $script = Get-HrStatusRemoteScript -VpnAdapterPattern "O'Brien*" -Targets @($target)
+            Get-ScriptParseErrorCount -Script $script | Should -Be 0
+            $script.Contains("-like 'O''Brien*'") | Should -BeTrue
+            $script.Contains("host = 'it''s.example.com'") | Should -BeTrue
+        }
+
+        It 'does not re-expand placeholder text that arrives inside a config value' {
+            $target = [pscustomobject]@{ name='bastion'; host='__FIREWALL_RULE__'; port=22 }
+            $script = Get-HrStatusRemoteScript -Targets @($target)
+            $script.Contains("host = '__FIREWALL_RULE__'") | Should -BeTrue
+        }
+
+        It 'reads the address of the firewall rule the installer creates' {
             $script = Get-HrStatusRemoteScript
-            $script.Contains('Get-NetAdapter') | Should -BeFalse
+            $script.Contains("Get-NetFirewallRule -Name 'HopRelay-SSH-In'") | Should -BeTrue
+            $firewallStep = Join-Path $PSScriptRoot '..\..\src\HopRelay\Private\Steps\Firewall.ps1'
+            [IO.File]::ReadAllText($firewallStep).Contains("New-HrFirewallRule -Name 'HopRelay-SSH-In'") | Should -BeTrue
+        }
+
+        It 'omits the VPN adapter count when no pattern is supplied' {
+            $script = Get-HrStatusRemoteScript
+            $script.Contains('$r.vpnAdaptersUp =') | Should -BeFalse
+            Get-ScriptParseErrorCount -Script $script | Should -Be 0
         }
     }
 }
