@@ -42,8 +42,10 @@ function Import-HrConfig {
     $namePattern = '^[a-z0-9][a-z0-9-]{0,62}$'
     $adapterPattern = '^[\w .*?()\-]+$'
     $allowedGateway = @('name','host','port','user','identityFile','socksPort','vpnAdapterPattern','targets')
-    $allowedTarget = @('name','host','port','user','identityFile')
+    $allowedTarget = @('name','host','port','user','identityFile','localPort')
     $aliases = @{}
+    # socksPort and localPort all bind 127.0.0.1 on the client, so they share one namespace across the whole config.
+    $localPorts = @{}
     $result = @()
     $index = 0
     foreach ($gateway in $gateways) {
@@ -80,7 +82,11 @@ function Import-HrConfig {
             $n = 0
             if (-not (Test-HrJsonInteger -Value $gateway.socksPort) -or -not [int]::TryParse([string]$gateway.socksPort, [ref]$n) -or $n -lt 1024 -or $n -gt 65535) {
                 $errors.Add("Invalid socksPort for $label; expected an integer from 1024 through 65535.")
-            } else { $socksPort = $n }
+            } else {
+                $socksPort = $n
+                if ($localPorts.ContainsKey($n)) { $errors.Add("Duplicate local port $n.") }
+                else { $localPorts[$n] = $true }
+            }
         }
         if ($null -ne $gateway.vpnAdapterPattern -and (-not (Test-HrConfigString -Value $gateway.vpnAdapterPattern) -or $gateway.vpnAdapterPattern -cnotmatch $adapterPattern)) {
             $errors.Add("Invalid vpnAdapterPattern for $label.")
@@ -126,12 +132,24 @@ function Import-HrConfig {
                     if ($null -ne $target.identityFile -and ($target.identityFile -isnot [string] -or [string]::IsNullOrEmpty($target.identityFile) -or $target.identityFile -match '[\r\n]')) {
                         $errors.Add("Invalid identityFile for $tlabel; identityFile cannot contain newlines.")
                     }
+                    $localPort = $null
+                    if ($null -ne $target.localPort) {
+                        $n = 0
+                        if (-not (Test-HrJsonInteger -Value $target.localPort) -or -not [int]::TryParse([string]$target.localPort, [ref]$n) -or $n -lt 1024 -or $n -gt 65535) {
+                            $errors.Add("Invalid localPort for $tlabel; expected an integer from 1024 through 65535.")
+                        } else {
+                            $localPort = $n
+                            if ($localPorts.ContainsKey($n)) { $errors.Add("Duplicate local port $n.") }
+                            else { $localPorts[$n] = $true }
+                        }
+                    }
                     $targets += [pscustomobject]@{
                         name = [string]$target.name
                         host = [string]$target.host
                         port = $tport
                         user = if ($null -eq $target.user) { $null } else { [string]$target.user }
                         identityFile = if ($null -eq $target.identityFile) { $null } else { [string]$target.identityFile }
+                        localPort = $localPort
                     }
                 }
             }

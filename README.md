@@ -12,7 +12,74 @@ HopRelay is an orchestration toolkit, not a VPN and not an SSH implementation. I
 | gateway | The Windows machine connected to the VPN, used as the jump host. | `192.0.2.11` |
 | target | A server reachable only through the gateway. | `bastion.example.com` |
 
-All addresses and hostnames in this README are documentation placeholders. Replace them with your own values. Run `ipconfig` on each machine and use the IPv4 address by which the other machine can reach it; on the gateway, run `whoami` to get the gateway user in the exact `DOMAIN\user` or `computer\user` form. HopRelay is CLI-only: setup and daily use are PowerShell and OpenSSH commands, with no GUI.
+All addresses and hostnames in this README are documentation placeholders. Replace them with your own values. Run `ipconfig` on each machine and use the IPv4 address by which the other machine can reach it; on the gateway, run `whoami` to get the gateway user in the exact `DOMAIN\user` or `computer\user` form. HopRelay can be driven entirely with PowerShell and OpenSSH commands; a Windows desktop app is also included for the client-side setup flow.
+
+## Desktop app
+
+The desktop app is a Windows-only client for the same PowerShell engine. Build it from a repository checkout with:
+
+```powershell
+cd gui
+cargo build --release
+```
+
+This produces a single `gui/target/release/hoprelay.exe`. The PC still needs Windows PowerShell and the OpenSSH client tools (`ssh`, `ssh-keygen`, and `ssh-keyscan`) on `PATH`.
+
+![Relay tab](docs/images/relay.png)
+
+_The Relay tab: the link chain from this PC to the laptop and its services._
+
+![Laptop tab](docs/images/laptop.png)
+
+_The Laptop tab: health readings collected from the laptop._
+
+![Setup tab](docs/images/setup.png)
+
+_The Setup tab: the guided first-run sequence._
+
+The app has three tabs, switched with the mouse or the keys `1`, `2`, and `3`:
+
+- **Relay** is the main screen. It shows the chain from this PC to the laptop, the VPN, and each configured service, and it is where services are switched on and off.
+- **Laptop** shows health readings collected from the laptop: temperature, processor, memory, disk, power, Windows, network, and the SSH service.
+- **Setup** is the guided first-run sequence: key for this PC, laptop connection, laptop bundle, services, and resetting this PC. The app opens here when no configuration exists.
+
+The normal flow is:
+
+1. Fill in the steps on the **Setup** tab and save the client configuration.
+2. Create the zip on the **Laptop bundle** step of the Setup tab.
+3. Copy the zip to the laptop, extract it, and run `Setup-Gateway.cmd` there.
+4. Use the **Relay** tab day to day.
+
+### Services and local ports
+
+A target with a `localPort` can be switched on from the Relay tab (click its switch, or select the row and press `space`). Switching it on publishes the target at `127.0.0.1:<localPort>` on this PC for any client program. For example, with the target `bastion.example.com:22` configured with local port `2222`, pointing any ssh client at `127.0.0.1:2222` reaches the bastion; the name `bastion.example.com` is resolved from the laptop, so it does not need to resolve on this PC. The switch reflects the real state of the tunnel: if ssh fails or the tunnel dies, the switch turns itself off and the row shows the ssh error.
+
+The **Browser** row appears when `socksPort` is configured. Switching it on opens a SOCKS5 proxy at `127.0.0.1:<socksPort>`, and pressing `b` launches Chrome or Edge in a separate profile that uses it. This is the recommended way to reach web applications through the relay, because the browser still uses the real URL: bookmarks, redirects, and certificates keep working. For other clients, using the real host name instead of `127.0.0.1` is configured in the client program itself (for ssh, in `~/.ssh/config` with the laptop as jump host); HopRelay never edits the hosts file.
+
+### Laptop readings and shutdown
+
+The app checks the link every minute with a light query and reads the full laptop details only while the Laptop tab is open; while the app is hidden in the notification area it does not query the laptop at all.
+
+The Laptop tab readings are best-effort: depending on the machine, several of them (temperature, Wi-Fi signal, battery health, and the lid action in particular) may show `n/a`. The **Shut down** button at the top right asks for confirmation in place before doing anything and has no keyboard shortcut. The laptop is expected to be turned off when not in use; after turning it on, the VPN has to be connected by hand before the relay comes up.
+
+### Trust and reset
+
+The first SSH connection uses trust-on-first-use: the app scans the laptop host key and shows its SHA256 fingerprint, which must match the fingerprint printed by `Setup-Gateway.cmd` on the laptop before you click **Trust this laptop**.
+
+The **Reset this PC** step on the Setup tab removes HopRelay's generated ssh include files and its client configuration, and optionally the generated key pair. It shows the list of what would be removed before asking for confirmation. It does not change the laptop, and it leaves `~/.ssh/config` and `known_hosts` untouched.
+
+Keyboard hints are shown in the footer of each tab and every one of them can also be clicked: `up`/`down` move the selection, `space` switches a service, `enter` copies its `127.0.0.1` address, `b` opens the browser through the laptop, and `r` refreshes the status.
+
+Closing the window hides HopRelay to the notification area so the tunnels keep running; clicking the tray icon brings the window back, and quitting is done from the tray icon's menu.
+
+Desktop app limitations:
+
+- It edits one gateway at a time and has no add/delete-gateway interface.
+- Keys generated by the app have no passphrase.
+- Tunnels only live while the app is running. Closing the window keeps HopRelay running in the notification area with its tunnels; quitting from the tray icon's menu stops them.
+- The status readings and tunnels are covered by unit tests and have been exercised against a single real laptop only.
+- The app never edits `~/.ssh/config` and does not install OpenSSH Server.
+- The bundle scripts are unsigned and may be blocked by execution policy on managed laptops.
 
 ## Requirements
 
@@ -143,7 +210,8 @@ Default path: `$env:APPDATA\HopRelay\config.json`.
           "host": "bastion.example.com",
           "port": 22,
           "user": "ubuntu",
-          "identityFile": "~/.ssh/bastion_key"
+          "identityFile": "~/.ssh/bastion_key",
+          "localPort": 2222
         }
       ]
     }
@@ -157,9 +225,20 @@ Default path: `$env:APPDATA\HopRelay\config.json`.
 - `port`: optional, default `22`.
 - `user`: gateway user is required. Target user is optional. Backslashes are doubled in JSON: `EXAMPLE\\alice` in the file means the user `EXAMPLE\alice`.
 - `identityFile`: gateway identity file is required. Target identity file is optional. Paths may start with `~`.
+- `localPort`: optional, per target, an integer from 1024 through 65535. When present, the desktop app can publish the target at `127.0.0.1:<localPort>` on this PC. All `localPort` values and `socksPort` share one namespace across the whole config and must be unique, because they all bind loopback ports on the client.
 - `socksPort`: optional. When present, a separate `<gateway>-socks` host is generated with `DynamicForward 127.0.0.1:<port>`.
 - `vpnAdapterPattern`: optional `Get-NetAdapter` `InterfaceDescription` wildcard pattern checked on the gateway.
 - Unknown properties are validation errors so misspellings are not silently ignored.
+
+## Additional engine commands
+
+The desktop app uses these commands through `Invoke-HopRelayBridgeRequest`, its internal single-line JSON entry point; they are also usable from PowerShell:
+
+- `Get-HopRelayGatewayStatus`: collects reachability, battery, uptime, VPN adapter, and best-effort temperature status from a gateway without entering the full diagnostic path. `-Quick` skips the slower readings (processor, memory, disk, network, uptime, sshd, and firewall) and leaves them empty. The ssh call is cut off after 30 seconds and reported as an error.
+- `New-HopRelayGatewayBundle`: creates a self-contained zip used to configure a gateway machine, embedding the module, the client public key, and setup/undo launchers.
+- `Invoke-HopRelayBundle`: executes a bundle on the gateway and is normally started through `Setup-Gateway.cmd` or `Undo-Gateway.cmd`.
+- `Reset-HopRelayClient`: removes generated client-side HopRelay files, optionally including the key pair, while leaving `~/.ssh/config` and `known_hosts` alone.
+- `Stop-HopRelayGateway`: shuts down the gateway machine over ssh; used by the desktop app's **Shut down** button.
 
 ## Test-HopRelay checks
 
@@ -203,8 +282,9 @@ Use HopRelay only on machines and networks you are authorized to operate. Before
 ## Roadmap
 
 - `0.1.0`: this MVP, including the interactive `Initialize-HopRelayConfig` setup wizard.
-- `0.2.0`: config backup/restore and multi-gateway validation in real use.
-- `0.3.0`: extended diagnostics such as latency, `-AsJson`, and gateway IP-change detection.
+- `0.2.0`: the Windows desktop app, with the Relay/Laptop/Setup tabs and local-port tunnels.
+- `0.3.0`: config backup/restore and multi-gateway validation in real use.
+- `0.4.0`: extended diagnostics such as latency, `-AsJson`, and gateway IP-change detection.
 - Later versions only when a concrete need exists.
 
 ## License

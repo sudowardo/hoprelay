@@ -17,8 +17,7 @@ function Install-HopRelayGateway {
         if ($keyLines.Count -ne 1) { throw "Public key file '$PublicKeyPath' must contain exactly one non-empty key line." }
         $PublicKey = $keyLines[0]
     }
-    $keyPattern = '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) [A-Za-z0-9+/=]+( .*)?$'
-    if ($PublicKey -match '[\r\n]' -or $PublicKey.Trim() -cnotmatch $keyPattern) {
+    if (-not (Test-HrPublicKeyLine -PublicKey $PublicKey)) {
         throw 'PublicKey must be a single OpenSSH public key line using an ssh-ed25519, ssh-rsa, ecdsa, or OpenSSH security-key type.'
     }
 

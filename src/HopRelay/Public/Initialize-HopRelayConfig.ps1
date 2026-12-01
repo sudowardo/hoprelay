@@ -57,31 +57,13 @@ function Initialize-HopRelayConfig {
         schemaVersion = 1
         gateways = @($gatewayConfig)
     }
-    $json = $configObject | ConvertTo-Json -Depth 10
 
     $writeConfig = $PSCmdlet.ShouldProcess($ConfigPath, 'Write HopRelay client configuration')
+    $generatedFiles = @()
     if ($writeConfig) {
-        $parent = Split-Path -Parent $ConfigPath
-        if (-not [string]::IsNullOrEmpty($parent) -and -not (Test-Path -LiteralPath $parent)) {
-            New-Item -ItemType Directory -Path $parent -Force | Out-Null
-        }
-        $tmpPath = "$ConfigPath.tmp"
-        Write-HrUtf8NoBomFile -Path $tmpPath -Content $json
-        try {
-            Import-HrConfig -Path $tmpPath | Out-Null
-        }
-        catch {
-            Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
-            throw "Generated HopRelay config failed validation; the existing config was not replaced: $($_.Exception.Message)"
-        }
-        Move-Item -LiteralPath $tmpPath -Destination $ConfigPath -Force
+        $saveResult = Save-HrConfig -ConfigObject $configObject -ConfigPath $ConfigPath -OutputDirectory $OutputDirectory
+        $generatedFiles = @($saveResult.GeneratedFiles)
     }
-
-    $exportResults = @()
-    if ($writeConfig) {
-        $exportResults = @(Export-HopRelaySshConfig -ConfigPath $ConfigPath -OutputDirectory $OutputDirectory)
-    }
-    $generatedFiles = @($exportResults | ForEach-Object { $_.Path })
     $publicKeyPath = "$expandedIdentityFile.pub"
     $nextSteps = @(
         'Next steps:',

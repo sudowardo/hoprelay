@@ -7,5 +7,11 @@ Export-ModuleMember -Function @(
     'Initialize-HopRelayConfig',
     'Uninstall-HopRelayGateway',
     'Export-HopRelaySshConfig',
-    'Test-HopRelay'
+    'Test-HopRelay',
+    'Get-HopRelayGatewayStatus',
+    'New-HopRelayGatewayBundle',
+    'Invoke-HopRelayBundle',
+    'Reset-HopRelayClient',
+    'Invoke-HopRelayBridgeRequest',
+    'Stop-HopRelayGateway'
 )

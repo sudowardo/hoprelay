@@ -23,6 +23,26 @@ jobs:
       - name: Run checks
         run: ./tools/Invoke-Checks.ps1
 
+  gui:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: gui
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Rust formatting
+        run: cargo fmt --check
+      - name: Run Rust lints
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Run Rust tests
+        run: cargo test
+      - name: Build release executable
+        run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hoprelay-windows
+          path: gui/target/release/hoprelay.exe
+
   integration:
     runs-on: windows-latest
     steps:
@@ -53,6 +73,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: gitleaks/gitleaks-action@v2
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_CONFIG: .gitleaks.toml
