@@ -200,15 +200,38 @@ InModuleScope HopRelay {
                 throw "Unexpected remote command: $($call.RemoteCommand)"
             }
             $decoded = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($Matches[1]))
-            $decoded | Should -Match 'StreamReader\(\[Console\]::OpenStandardInput\(\), \(New-Object System\.Text\.UTF8Encoding \$false\)\)\)\.ReadToEnd\(\)'
+            $decoded | Should -Match 'ReadLine\(\)'
+            $decoded | Should -Match '#HOPRELAY-END-OF-SCRIPT'
+            # End-of-input never arrives on Windows OpenSSH Server for payloads over about 4 KB.
+            $decoded | Should -Not -Match 'ReadToEnd'
             # Setting the console encoding throws in a process without a console.
             $decoded | Should -Not -Match 'InputEncoding'
             # Without this the remote stderr comes back wrapped in CLIXML progress records.
             $decoded | Should -Match "^\`$ProgressPreference = 'SilentlyContinue'; "
             $call.HasStandardInput | Should -BeTrue
             $expectedTarget = [pscustomobject]@{ name='bastion'; host='bastion.example.com'; port=2200 }
-            $call.StandardInput | Should -BeExactly (Get-HrStatusRemoteScript -VpnAdapterPattern 'Fortinet*' -Targets @($expectedTarget))
+            $call.StandardInput | Should -BeExactly (ConvertTo-HrStdinScriptPayload -Script (Get-HrStatusRemoteScript -VpnAdapterPattern 'Fortinet*' -Targets @($expectedTarget)))
+            $call.StandardInput | Should -Match "`n#HOPRELAY-END-OF-SCRIPT`n$"
             $call.StandardInput.Contains("@{ name = 'bastion'; host = 'bastion.example.com'; port = 2200 }") | Should -BeTrue
+        }
+
+        It 'asks the generator for the quick script only when -Quick is set' {
+            $target = [ordered]@{ name='bastion'; host='bastion.example.com'; port=2200 }
+            $gateway = [ordered]@{ name='lab-gw'; host='192.0.2.11'; port=22; user='EXAMPLElice'; identityFile=(Join-Path $script:testRoot 'id_ed25519'); vpnAdapterPattern='Fortinet*'; targets=@($target) }
+            Write-HrUtf8NoBomFile -Path $script:configPath -Content ([ordered]@{ schemaVersion=1; gateways=@($gateway) } | ConvertTo-Json -Depth 10)
+            $script:sshResult = [pscustomobject]@{ ExitCode=0; StdOut='{"computerName":"GW01"}'; StdErr='' }
+            $expectedTarget = [pscustomobject]@{ name='bastion'; host='bastion.example.com'; port=2200 }
+
+            Get-HopRelayGatewayStatus -ConfigPath $script:configPath -Quick | Out-Null
+            $script:sshCalls.Count | Should -Be 1
+            $expectedQuick = ConvertTo-HrStdinScriptPayload -Script (Get-HrStatusRemoteScript -VpnAdapterPattern 'Fortinet*' -Targets @($expectedTarget) -Quick)
+            $script:sshCalls[0].StandardInput | Should -BeExactly $expectedQuick
+
+            $script:sshCalls = @()
+            Get-HopRelayGatewayStatus -ConfigPath $script:configPath | Out-Null
+            $expectedFull = ConvertTo-HrStdinScriptPayload -Script (Get-HrStatusRemoteScript -VpnAdapterPattern 'Fortinet*' -Targets @($expectedTarget))
+            $script:sshCalls[0].StandardInput | Should -BeExactly $expectedFull
+            $script:sshCalls[0].StandardInput.Length | Should -BeGreaterThan $expectedQuick.Length
         }
     }
 
@@ -265,6 +288,35 @@ InModuleScope HopRelay {
             $script = Get-HrStatusRemoteScript
             $script.Contains('$r.vpnAdaptersUp =') | Should -BeFalse
             Get-ScriptParseErrorCount -Script $script | Should -Be 0
+        }
+
+        It 'quick mode drops the expensive detail readings but keeps the cheap ones' {
+            $script = Get-HrStatusRemoteScript -VpnAdapterPattern 'Fortinet*' -Targets @($script:targetA) -Quick
+            foreach ($probe in @('Get-NetFirewallRule', 'powercfg', 'netsh', 'Win32_PerfRawData_PerfOS_Processor', 'Win32_OperatingSystem', 'Win32_LogicalDisk', 'BatteryFullChargedCapacity', 'Get-NetRoute')) {
+                $script.Contains($probe) | Should -BeFalse -Because "quick mode must skip $probe"
+            }
+            $script | Should -Match 'MSAcpi_ThermalZoneTemperature'
+            $script | Should -Match 'RebootRequired'
+            $script.Contains('vpnAdaptersUp = @(Get-NetAdapter') | Should -BeTrue
+            $script.Contains('BatteryLifeRemaining') | Should -BeTrue
+            $script.Contains("@{ name = 'bastion'; host = 'bastion.example.com'; port = 22 }") | Should -BeTrue
+            $script | Should -Not -Match '__[A-Z_]+__'
+            Get-ScriptParseErrorCount -Script $script | Should -Be 0
+        }
+
+        It 'full mode keeps every detail reading and measures CPU without the instantaneous load reading' {
+            $script = Get-HrStatusRemoteScript -VpnAdapterPattern 'Fortinet*' -Targets @($script:targetA)
+            foreach ($probe in @('Get-NetFirewallRule', 'powercfg', 'netsh', 'Win32_OperatingSystem', 'Win32_LogicalDisk', 'BatteryFullChargedCapacity', 'Get-NetRoute', 'Win32_PerfRawData_PerfOS_Processor')) {
+                $script.Contains($probe) | Should -BeTrue -Because "full mode must keep $probe"
+            }
+            $script | Should -Not -Match 'LoadPercentage'
+        }
+
+        It 'emits the same ordered key set in both modes' {
+            $full = Get-HrStatusRemoteScript -Targets @($script:targetA)
+            $quick = Get-HrStatusRemoteScript -Targets @($script:targetA) -Quick
+            $keyLine = { param($s) (($s -split "`n") | Where-Object { $_ -match '\$r = \[ordered\]@\{ ' }).Trim() }
+            & $keyLine $full | Should -BeExactly (& $keyLine $quick)
         }
     }
 }

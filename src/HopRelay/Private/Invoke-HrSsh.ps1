@@ -3,7 +3,8 @@ function Invoke-HrSsh {
     param(
         [Parameter(Mandatory=$true)][psobject]$Gateway,
         [Parameter(Mandatory=$true)][string]$RemoteCommand,
-        [string]$StandardInput
+        [string]$StandardInput,
+        [int]$TimeoutSeconds = 30
     )
     $identity = Expand-HrHomePath -Path $Gateway.identityFile
     $hasStandardInput = $PSBoundParameters.ContainsKey('StandardInput')
@@ -14,6 +15,8 @@ function Invoke-HrSsh {
         '-T',
         '-o','BatchMode=yes',
         '-o','ConnectTimeout=5',
+        '-o','ServerAliveInterval=5',
+        '-o','ServerAliveCountMax=3',
         '-o','IdentitiesOnly=yes',
         '-i',$identity,
         '-p',([string]$Gateway.port),
@@ -31,7 +34,6 @@ function Invoke-HrSsh {
             FilePath = 'ssh'
             ArgumentList = $argumentLine
             NoNewWindow = $true
-            Wait = $true
             PassThru = $true
             RedirectStandardOutput = $stdoutPath
             RedirectStandardError = $stderrPath
@@ -42,6 +44,22 @@ function Invoke-HrSsh {
             $startParams['RedirectStandardInput'] = $stdinPath
         }
         $process = Start-Process @startParams
+        # Windows PowerShell 5.1 only populates ExitCode on a non-awaited process after its Handle has been touched.
+        $null = $process.Handle
+        $finished = Wait-HrProcess -Process $process -TimeoutMilliseconds ($TimeoutSeconds * 1000)
+        if (-not $finished) {
+            Stop-HrProcess -Process $process
+            $timeoutStderr = "ssh did not finish within $TimeoutSeconds seconds."
+            $capturedStderr = [IO.File]::ReadAllText($stderrPath).Trim()
+            if (-not [string]::IsNullOrWhiteSpace($capturedStderr)) {
+                $timeoutStderr = "$timeoutStderr $capturedStderr"
+            }
+            return [pscustomobject]@{
+                ExitCode = 124
+                StdOut = [IO.File]::ReadAllText($stdoutPath)
+                StdErr = $timeoutStderr
+            }
+        }
         [pscustomobject]@{
             ExitCode = $process.ExitCode
             StdOut = [IO.File]::ReadAllText($stdoutPath)

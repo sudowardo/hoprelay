@@ -4,7 +4,9 @@ function Get-HrStatusRemoteScript {
         [string]$VpnAdapterPattern,
         [AllowNull()][object[]]$Targets,
         # Must stay equal to the rule name the Firewall step creates (Private/Steps/Firewall.ps1).
-        [string]$FirewallRuleName = 'HopRelay-SSH-In'
+        [string]$FirewallRuleName = 'HopRelay-SSH-In',
+        # Quick mode skips the expensive detail readings; their keys stay null in the same JSON shape.
+        [switch]$Quick
     )
     # The template runs on the gateway under Windows PowerShell 5.1, so it avoids every newer language feature.
     $template = @'
@@ -29,6 +31,7 @@ try {
     try {
         if ($null -ne $p -and $p.BatteryLifePercent -le 1) { $r.batteryPercent = [int][math]::Round($p.BatteryLifePercent * 100) }
     } catch { }
+#__HR_FULL_BEGIN__
     try { $os = Get-CimInstance -ClassName Win32_OperatingSystem } catch { }
     try {
         if ($null -ne $os) {
@@ -36,6 +39,7 @@ try {
             $r.uptimeSeconds = [long]((Get-Date) - $os.LastBootUpTime).TotalSeconds
         }
     } catch { }
+#__HR_FULL_END__
 __VPN_LINE__
     try {
         $zones = @(Get-CimInstance -Namespace 'root/wmi' -ClassName MSAcpi_ThermalZoneTemperature)
@@ -47,6 +51,7 @@ __VPN_LINE__
         $r.pendingRestart = ((Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending'))
     } catch { }
 
+#__HR_FULL_BEGIN__
     function Get-AcValue {
         param([string]$SubGroup, [string]$Setting)
         $output = @(& powercfg.exe /query SCHEME_CURRENT $SubGroup $Setting 2>&1 | ForEach-Object { [string]$_ })
@@ -95,8 +100,13 @@ __VPN_LINE__
     }
 
     try {
-        $loads = @(Get-CimInstance -ClassName Win32_Processor | Where-Object { $null -ne $_.LoadPercentage } | ForEach-Object { [double]$_.LoadPercentage })
-        if ($loads.Count -gt 0) { $r.cpuPercent = [int][math]::Round(($loads | Measure-Object -Average).Average) }
+        # The Win32_Processor load reading is sampled while this script is itself busy; the script is idle during the sleep, so this reads the load of everything else.
+        $c1 = Get-CimInstance -ClassName Win32_PerfRawData_PerfOS_Processor -Filter "Name='_Total'"
+        Start-Sleep -Milliseconds 1000
+        $c2 = Get-CimInstance -ClassName Win32_PerfRawData_PerfOS_Processor -Filter "Name='_Total'"
+        $dt = [double]$c2.Timestamp_Sys100NS - [double]$c1.Timestamp_Sys100NS
+        # PercentProcessorTime in the raw class is an inverse 100 ns idle counter.
+        if ($dt -gt 0) { $busy = (1 - (([double]$c2.PercentProcessorTime - [double]$c1.PercentProcessorTime) / $dt)) * 100; $r.cpuPercent = [int][math]::Max(0, [math]::Min(100, [math]::Round($busy))) }
     } catch { }
     try {
         if ($null -ne $os) {
@@ -109,11 +119,13 @@ __VPN_LINE__
         $disk = Get-CimInstance -ClassName Win32_LogicalDisk -Filter ("DeviceID='" + $env:SystemDrive + "'")
         if ($null -ne $disk -and $null -ne $disk.Size) { $r.diskTotalBytes = [long]$disk.Size; $r.diskFreeBytes = [long]$disk.FreeSpace }
     } catch { }
+#__HR_FULL_END__
 
     try {
         # BatteryLifeRemaining is in seconds and -1 while Windows has no estimate; it is meaningless on AC.
         if ($null -ne $p -and $line -eq 'Offline' -and $p.BatteryLifeRemaining -ge 0) { $r.batteryMinutesRemaining = [int][math]::Floor($p.BatteryLifeRemaining / 60) }
     } catch { }
+#__HR_FULL_BEGIN__
     try {
         $full = (@(Get-CimInstance -Namespace 'root/wmi' -ClassName BatteryFullChargedCapacity) | Measure-Object -Property FullChargedCapacity -Sum).Sum
         $design = (@(Get-CimInstance -Namespace 'root/wmi' -ClassName BatteryStaticData) | Measure-Object -Property DesignedCapacity -Sum).Sum
@@ -129,6 +141,7 @@ __VPN_LINE__
         $addresses = @((Get-NetFirewallRule -Name __FIREWALL_RULE__ -ErrorAction Stop | Get-NetFirewallAddressFilter).RemoteAddress | Where-Object { $null -ne $_ } | ForEach-Object { [string]$_ })
         if ($addresses.Count -gt 0) { $r.firewallAllowedAddress = ($addresses -join ',') }
     } catch { }
+#__HR_FULL_END__
 
     $targets = @(__TARGETS__)
     # All connects start before any is awaited so unreachable targets share one 1500 ms wait instead of adding up.
@@ -174,5 +187,11 @@ __VPN_LINE__
     }
     # One pass over the template, so text that came from the config can never be mistaken for a placeholder.
     $evaluator = [System.Text.RegularExpressions.MatchEvaluator]{ param($match) $replacements[$match.Groups[1].Value] }
-    return [regex]::Replace($template, '__(VPN_LINE|TARGETS|FIREWALL_RULE)__', $evaluator)
+    $script = [regex]::Replace($template, '__(VPN_LINE|TARGETS|FIREWALL_RULE)__', $evaluator)
+    if ($Quick) {
+        # Quick mode is the same template with the full-only sections cut out, so both modes emit the same ordered key set with the skipped readings null.
+        $script = [regex]::Replace($script, '(?s)#__HR_FULL_BEGIN__.*?#__HR_FULL_END__', '')
+    }
+    # The section markers are build machinery and must not reach the gateway.
+    return $script.Replace('#__HR_FULL_BEGIN__', '').Replace('#__HR_FULL_END__', '')
 }

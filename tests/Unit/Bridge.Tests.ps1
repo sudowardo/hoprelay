@@ -146,6 +146,25 @@ InModuleScope HopRelay {
             $response.data.gateways[0].temperatureDetail | Should -Be 'No ACPI thermal zone is exposed.'
         }
 
+        It 'passes quick through to GetStatus only when the request asks for it' {
+            $script:getStatusQuick = 'unset'
+            Mock Get-HopRelayGatewayStatus {
+                param($ConfigPath, $Gateway, $Quick)
+                $script:getStatusQuick = [bool]$Quick
+                return @()
+            }
+            $request = [ordered]@{ action='GetStatus'; params=[ordered]@{ configPath=$script:configPath; quick=$true } }
+            $response = Invoke-HopRelayBridgeRequest -RequestJson ($request | ConvertTo-Json -Depth 8 -Compress) | ConvertFrom-Json
+            $response.ok | Should -BeTrue
+            $script:getStatusQuick | Should -BeTrue
+
+            $script:getStatusQuick = 'unset'
+            $request = [ordered]@{ action='GetStatus'; params=[ordered]@{ configPath=$script:configPath } }
+            $response = Invoke-HopRelayBridgeRequest -RequestJson ($request | ConvertTo-Json -Depth 8 -Compress) | ConvertFrom-Json
+            $response.ok | Should -BeTrue
+            $script:getStatusQuick | Should -BeFalse
+        }
+
         It 'serializes services as a JSON array for <label>' -ForEach @(
             @{ label='no service'; count=0 }
             @{ label='exactly one service'; count=1 }

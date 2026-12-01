@@ -126,6 +126,51 @@ pub struct BundleResult {
     pub keep_awake: bool,
 }
 
+// Detail-only readings the quick status script leaves null; carried over from the last detail poll.
+impl GatewayStatus {
+    fn copy_detail_readings_from(&mut self, previous: &GatewayStatus) {
+        self.last_boot_utc = previous.last_boot_utc.clone();
+        self.uptime_seconds = previous.uptime_seconds;
+        self.sleep_on_ac_seconds = previous.sleep_on_ac_seconds;
+        self.lid_action_on_ac = previous.lid_action_on_ac;
+        self.network_kind = previous.network_kind.clone();
+        self.wifi_signal_percent = previous.wifi_signal_percent;
+        self.cpu_percent = previous.cpu_percent;
+        self.memory_total_bytes = previous.memory_total_bytes;
+        self.memory_used_bytes = previous.memory_used_bytes;
+        self.disk_total_bytes = previous.disk_total_bytes;
+        self.disk_free_bytes = previous.disk_free_bytes;
+        self.battery_health_percent = previous.battery_health_percent;
+        self.sshd_running = previous.sshd_running;
+        self.sshd_automatic = previous.sshd_automatic;
+        self.firewall_allowed_address = previous.firewall_allowed_address.clone();
+    }
+}
+
+/// Merges a successful quick poll with the previous status: detail-only
+/// readings carry over, and uptime keeps advancing from the last boot time.
+pub fn merge_quick_status(
+    previous: Option<&GatewayStatus>,
+    mut new: GatewayStatus,
+) -> GatewayStatus {
+    if let Some(previous) = previous {
+        if previous.state == "Online" && new.state == "Online" && previous.gateway == new.gateway {
+            new.copy_detail_readings_from(previous);
+            if let Some(last_boot) = new
+                .last_boot_utc
+                .as_deref()
+                .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
+            {
+                let uptime = (chrono::Utc::now() - last_boot.with_timezone(&chrono::Utc))
+                    .num_seconds()
+                    .max(0);
+                new.uptime_seconds = Some(uptime);
+            }
+        }
+    }
+    new
+}
+
 pub fn valid_alias(value: &str) -> bool {
     let len = value.len();
     if len == 0 || len > 63 {
@@ -471,5 +516,105 @@ mod validation_tests {
         assert!(valid_socks_port(1024));
         assert!(valid_socks_port(1080));
         assert!(!valid_socks_port(1023));
+    }
+
+    fn detail_status(gateway: &str, state: &str) -> GatewayStatus {
+        GatewayStatus {
+            gateway: gateway.to_string(),
+            state: state.to_string(),
+            detail: None,
+            computer_name: Some("LAPTOP".to_string()),
+            battery_percent: Some(80),
+            on_ac_power: Some(true),
+            last_boot_utc: Some("2026-11-23T14:12:00.0000000Z".to_string()),
+            uptime_seconds: Some(1000),
+            vpn_adapters_up: Some(1),
+            temperature_celsius: Some(43.0),
+            temperature_detail: None,
+            collected_at_utc: None,
+            connect_ms: Some(100),
+            pending_restart: Some(false),
+            sleep_on_ac_seconds: Some(1800),
+            lid_action_on_ac: Some(1),
+            network_kind: Some("Wi-Fi".to_string()),
+            wifi_signal_percent: Some(70),
+            cpu_percent: Some(12),
+            memory_total_bytes: Some(1000),
+            memory_used_bytes: Some(500),
+            disk_total_bytes: Some(2000),
+            disk_free_bytes: Some(900),
+            battery_minutes_remaining: None,
+            battery_health_percent: Some(88),
+            sshd_running: Some(true),
+            sshd_automatic: Some(true),
+            firewall_allowed_address: Some("192.0.2.20".to_string()),
+            services: Vec::new(),
+        }
+    }
+
+    fn quick_status(gateway: &str, state: &str) -> GatewayStatus {
+        let mut status = detail_status(gateway, state);
+        status.last_boot_utc = None;
+        status.uptime_seconds = None;
+        status.sleep_on_ac_seconds = None;
+        status.lid_action_on_ac = None;
+        status.network_kind = None;
+        status.wifi_signal_percent = None;
+        status.cpu_percent = None;
+        status.memory_total_bytes = None;
+        status.memory_used_bytes = None;
+        status.disk_total_bytes = None;
+        status.disk_free_bytes = None;
+        status.battery_health_percent = None;
+        status.sshd_running = None;
+        status.sshd_automatic = None;
+        status.firewall_allowed_address = None;
+        status
+    }
+
+    #[test]
+    fn quick_merge_carries_detail_readings_when_both_online() {
+        let previous = detail_status("hp-laptop", "Online");
+        let merged = merge_quick_status(Some(&previous), quick_status("hp-laptop", "Online"));
+        assert_eq!(merged.cpu_percent, Some(12));
+        assert_eq!(merged.network_kind.as_deref(), Some("Wi-Fi"));
+        assert_eq!(merged.memory_total_bytes, Some(1000));
+        assert_eq!(
+            merged.firewall_allowed_address.as_deref(),
+            Some("192.0.2.20")
+        );
+    }
+
+    #[test]
+    fn quick_merge_recomputes_uptime_from_last_boot() {
+        let previous = detail_status("hp-laptop", "Online");
+        let boot = (chrono::Utc::now() - chrono::Duration::seconds(7200))
+            .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+        let mut previous = previous;
+        previous.last_boot_utc = Some(boot);
+        let merged = merge_quick_status(Some(&previous), quick_status("hp-laptop", "Online"));
+        let uptime = merged.uptime_seconds.expect("uptime must be recomputed");
+        assert!((7195..=7210).contains(&uptime), "uptime was {uptime}");
+    }
+
+    #[test]
+    fn quick_merge_does_not_carry_when_states_or_gateways_differ() {
+        let previous = detail_status("hp-laptop", "Online");
+        let offline = merge_quick_status(Some(&previous), quick_status("hp-laptop", "Unreachable"));
+        assert_eq!(offline.cpu_percent, None);
+        let other = merge_quick_status(Some(&previous), quick_status("other-gw", "Online"));
+        assert_eq!(other.cpu_percent, None);
+        let mut previous_error = detail_status("hp-laptop", "Error");
+        previous_error.cpu_percent = Some(12);
+        let carried =
+            merge_quick_status(Some(&previous_error), quick_status("hp-laptop", "Online"));
+        assert_eq!(carried.cpu_percent, None);
+    }
+
+    #[test]
+    fn quick_merge_without_previous_keeps_null_details() {
+        let merged = merge_quick_status(None, quick_status("hp-laptop", "Online"));
+        assert_eq!(merged.cpu_percent, None);
+        assert_eq!(merged.battery_percent, Some(80));
     }
 }

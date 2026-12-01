@@ -21,6 +21,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+const STATUS_POLL_INTERVAL: Duration = Duration::from_secs(60);
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Relay,
@@ -102,6 +104,11 @@ impl SetupForm {
 pub struct HopRelayApp {
     paths: AppPaths,
     worker: Option<Worker>,
+    poll_worker: Option<Worker>,
+    polling: bool,
+    #[cfg(windows)]
+    tray: Option<crate::tray::Tray>,
+    detail_updated_at: Option<Instant>,
     demo: Option<DemoState>,
     demo_started: Instant,
     screenshot_requested: bool,
@@ -144,7 +151,7 @@ pub struct HopRelayApp {
 }
 
 impl HopRelayApp {
-    pub fn new(paths: AppPaths, worker: Option<Worker>) -> Self {
+    pub fn new(paths: AppPaths, worker: Option<Worker>, poll_worker: Option<Worker>) -> Self {
         let demo = DemoState::from_env();
         let form = SetupForm::defaults(paths.default_key_path.clone());
         let mut desired_tunnels = HashMap::new();
@@ -155,6 +162,11 @@ impl HopRelayApp {
         let mut app = Self {
             paths,
             worker,
+            poll_worker,
+            polling: false,
+            #[cfg(windows)]
+            tray: None,
+            detail_updated_at: None,
             demo,
             demo_started: Instant::now(),
             screenshot_requested: false,
@@ -208,9 +220,17 @@ impl HopRelayApp {
             app.config_exists = true;
             app.gateway_status = Some(demo::status(state));
             app.status_updated_at = Some(Instant::now());
+            // Demo statuses are always full detail readings.
+            app.detail_updated_at = Some(Instant::now());
             app.last_refresh_manual = Instant::now();
             app.loaded_once = true;
             app.load_selected_gateway_into_form();
+            if std::env::var("HOPRELAY_DEMO_HOSTKEY").is_ok() {
+                app.host_key = Some(HostKeyInfo {
+                    line: "192.0.2.11 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEexample".to_string(),
+                    fingerprint: "SHA256:aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789abcdEFG".to_string(),
+                });
+            }
         } else {
             app.tab = Tab::Setup;
             app.start_command(Command::LoadConfig, "Loading configuration");
@@ -221,6 +241,19 @@ impl HopRelayApp {
     fn start_command(&mut self, command: Command, label: &str) {
         if self.demo.is_some() {
             self.demo_command(command);
+            return;
+        }
+        if matches!(command, Command::PollStatus { .. }) {
+            if self.polling {
+                return;
+            }
+            let Some(poll_worker) = &self.poll_worker else {
+                return;
+            };
+            match poll_worker.send(command) {
+                Ok(()) => self.polling = true,
+                Err(error) => self.set_error(error),
+            }
             return;
         }
         if self.busy {
@@ -243,6 +276,7 @@ impl HopRelayApp {
         match command {
             Command::PollStatus { .. } => {
                 self.status_updated_at = Some(Instant::now());
+                self.detail_updated_at = Some(Instant::now());
                 self.last_refresh_manual = Instant::now();
             }
             Command::CreateBundle { output_path, .. } => {
@@ -288,8 +322,23 @@ impl HopRelayApp {
                 events.push(event);
             }
         }
+        if let Some(poll_worker) = &self.poll_worker {
+            while let Some(event) = poll_worker.try_recv() {
+                events.push(event);
+            }
+        }
         for event in events {
+            self.apply_event(event);
+        }
+    }
+
+    fn apply_event(&mut self, event: Event) {
+        if matches!(event, Event::StatusPolled { .. }) {
+            self.polling = false;
+        } else {
             self.finish_busy();
+        }
+        {
             match event {
                 Event::ConfigLoaded(result) => self.on_config_loaded(result),
                 Event::ConfigSaved(result) => self.on_config_saved(result),
@@ -305,17 +354,23 @@ impl HopRelayApp {
                     }
                     Err(error) => self.set_error(error),
                 },
-                Event::StatusPolled(result) => match result {
+                Event::StatusPolled { detail, result } => match result {
                     Ok(status) => {
                         self.status_updated_at = Some(Instant::now());
-                        self.next_poll_at = Some(Instant::now() + Duration::from_secs(15));
+                        self.next_poll_at = Some(Instant::now() + STATUS_POLL_INTERVAL);
                         if status.state == "Online" {
                             self.bundle_online_gateways.insert(status.gateway.clone());
                         }
-                        self.gateway_status = Some(*status);
+                        let merged = if detail {
+                            self.detail_updated_at = Some(Instant::now());
+                            *status
+                        } else {
+                            crate::model::merge_quick_status(self.gateway_status.as_ref(), *status)
+                        };
+                        self.gateway_status = Some(merged);
                     }
                     Err(error) => {
-                        self.next_poll_at = Some(Instant::now() + Duration::from_secs(15));
+                        self.next_poll_at = Some(Instant::now() + STATUS_POLL_INTERVAL);
                         self.set_error(error);
                     }
                 },
@@ -347,6 +402,7 @@ impl HopRelayApp {
                         self.form = SetupForm::defaults(self.paths.default_key_path.clone());
                         self.form_gateway_index = None;
                         self.gateway_status = None;
+                        self.detail_updated_at = None;
                         self.next_poll_at = None;
                         self.tab = Tab::Setup;
                         self.setup_open = Some(SetupStep::Key);
@@ -434,6 +490,7 @@ impl HopRelayApp {
         self.gateway_picker_open = false;
         self.load_selected_gateway_into_form();
         self.gateway_status = None;
+        self.detail_updated_at = None;
         self.next_poll_at = Some(Instant::now());
     }
 
@@ -496,7 +553,12 @@ impl HopRelayApp {
     fn refresh_now(&mut self) {
         self.last_refresh_manual = Instant::now();
         let gateway = self.selected_gateway().map(|gateway| gateway.name.clone());
-        self.start_command(Command::PollStatus { gateway }, "Refreshing gateway status");
+        let detail = poll_kind(self.detail_updated_at.is_some(), self.tab == Tab::Laptop)
+            == PollKind::Detail;
+        self.start_command(
+            Command::PollStatus { gateway, detail },
+            "Refreshing gateway status",
+        );
         if self.demo.is_some() {
             self.status_updated_at = Some(Instant::now());
         }
@@ -504,14 +566,9 @@ impl HopRelayApp {
 
     fn maybe_poll(&mut self, ctx: &egui::Context) {
         if self.demo.is_none() {
-            if !self.config_exists || self.busy {
-                ctx.request_repaint_after(Duration::from_secs(1));
-                return;
-            }
-            if let Some(next) = self.next_poll_at {
-                if Instant::now() >= next {
-                    self.refresh_now();
-                }
+            let due = self.next_poll_at.is_some_and(|next| Instant::now() >= next);
+            if should_poll_now(self.config_exists, self.polling, self.tray_is_hidden(), due) {
+                self.refresh_now();
             }
         }
         if self.screenshot_pending() || self.is_animating() {
@@ -804,7 +861,11 @@ impl HopRelayApp {
     }
 
     fn freshness_text(&self) -> String {
-        let base = self.status_updated_at.unwrap_or(self.last_refresh_manual);
+        let base = if self.tab == Tab::Laptop {
+            self.detail_updated_at.unwrap_or(self.last_refresh_manual)
+        } else {
+            self.status_updated_at.unwrap_or(self.last_refresh_manual)
+        };
         let seconds = base.elapsed().as_secs();
         let noun = if self.tab == Tab::Laptop {
             "read"
@@ -815,6 +876,17 @@ impl HopRelayApp {
             format!("{noun} just now")
         } else {
             format!("{noun} {seconds} s ago")
+        }
+    }
+
+    fn switch_tab(&mut self, tab: Tab) {
+        self.tab = tab;
+        // The Laptop tab shows detail readings, so entering it with stale or no detail data polls right away.
+        if tab == Tab::Laptop && !self.polling {
+            let detail_age = self.detail_updated_at.map(|at| at.elapsed());
+            if laptop_detail_poll_due(detail_age, STATUS_POLL_INTERVAL) {
+                self.refresh_now();
+            }
         }
     }
 
@@ -831,13 +903,13 @@ impl HopRelayApp {
             return;
         }
         if ui.input(|input| input.key_pressed(egui::Key::Num1)) {
-            self.tab = Tab::Relay;
+            self.switch_tab(Tab::Relay);
         }
         if ui.input(|input| input.key_pressed(egui::Key::Num2)) {
-            self.tab = Tab::Laptop;
+            self.switch_tab(Tab::Laptop);
         }
         if ui.input(|input| input.key_pressed(egui::Key::Num3)) {
-            self.tab = Tab::Setup;
+            self.switch_tab(Tab::Setup);
         }
         if self.shutdown_confirm && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
             self.shutdown_confirm = false;
@@ -1095,7 +1167,7 @@ impl HopRelayApp {
                 (Tab::Setup, "Setup", "3"),
             ] {
                 if tab_button(ui, label, number, self.tab == tab).clicked() {
-                    self.tab = tab;
+                    self.switch_tab(tab);
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1136,7 +1208,14 @@ impl HopRelayApp {
         }
         ui.horizontal_centered(|ui| {
             ui.add_space(16.0);
-            if let Some(label) = self.busy_label.clone() {
+            let activity = if self.busy {
+                self.busy_label.clone()
+            } else if self.polling {
+                Some("Refreshing gateway status".to_string())
+            } else {
+                None
+            };
+            if let Some(label) = activity {
                 theme::paint_text(
                     ui.painter(),
                     ui.cursor().min + Vec2::new(0.0, 11.0),
@@ -1352,8 +1431,16 @@ impl HopRelayApp {
         self.draw_laptop_row(ui, &gateway, status.as_ref(), time);
         if !off {
             if let Some(pattern) = gateway.vpn_adapter_pattern.clone() {
-                self.draw_vpn_row(ui, &pattern, vpn_down, time);
-                self.draw_service_rows(ui, &gateway, status.as_ref(), vpn_down && online, time);
+                let vpn_known =
+                    online && status.as_ref().is_some_and(|s| s.vpn_adapters_up.is_some());
+                self.draw_vpn_row(ui, &pattern, vpn_down, vpn_known, time);
+                self.draw_service_rows(
+                    ui,
+                    &gateway,
+                    status.as_ref(),
+                    (vpn_down && online) || !vpn_known,
+                    time,
+                );
             } else {
                 self.draw_service_rows(ui, &gateway, status.as_ref(), false, time);
             }
@@ -1378,8 +1465,10 @@ impl HopRelayApp {
             74.0
         } else if auth || error {
             57.0
+        } else if untrusted && self.host_key.is_some() {
+            124.0
         } else if untrusted {
-            102.0
+            80.0
         } else if battery || restart {
             58.0
         } else {
@@ -1423,7 +1512,7 @@ impl HopRelayApp {
         };
         let name = status
             .and_then(|s| s.computer_name.clone())
-            .unwrap_or_else(|| "HP-250-G9".to_string());
+            .unwrap_or_else(|| gateway.name.clone());
         theme::paint_text(
             painter,
             Pos2::new(rect.left() + 38.0, rect.top() + 11.0),
@@ -1606,7 +1695,7 @@ impl HopRelayApp {
                 theme::MID,
             );
         }
-        let y = rect.top() + if self.host_key.is_some() { 78.0 } else { 48.0 };
+        let y = rect.top() + if self.host_key.is_some() { 92.0 } else { 48.0 };
         if self.host_key.is_none() {
             if painted_button_at(
                 ui,
@@ -1654,11 +1743,17 @@ impl HopRelayApp {
         }
     }
 
-    fn draw_vpn_row(&mut self, ui: &mut Ui, pattern: &str, down: bool, time: f64) {
+    fn draw_vpn_row(&mut self, ui: &mut Ui, pattern: &str, down: bool, known: bool, time: f64) {
         let height = if down { 56.0 } else { 38.0 };
         let (rect, _) = widgets::allocate_row(ui, height, Sense::hover(), "vpn-row");
         let painter = ui.painter();
-        let color = if down { theme::ORANGE } else { theme::PURPLE };
+        let color = if !known {
+            theme::DIM
+        } else if down {
+            theme::ORANGE
+        } else {
+            theme::PURPLE
+        };
         theme::paint_icon(
             painter,
             if down { Icon::Alert } else { Icon::Shield },
@@ -1673,8 +1768,12 @@ impl HopRelayApp {
             rect.left() + 19.0,
             rect.top() + 25.0,
             rect.bottom(),
-            if down { theme::OFF } else { theme::BLUE },
-            !down,
+            if down || !known {
+                theme::OFF
+            } else {
+                theme::BLUE
+            },
+            !down && known,
             time,
         );
         theme::paint_text(
@@ -1685,13 +1784,15 @@ impl HopRelayApp {
             theme::medium_font(15.0),
             theme::FG,
         );
-        let tag = if down { "disconnected" } else { "connected" };
-        widgets::paint_tag(
-            painter,
-            Pos2::new(rect.left() + 82.0, rect.top() + 11.0),
-            tag,
-            color,
-        );
+        if known {
+            let tag = if down { "disconnected" } else { "connected" };
+            widgets::paint_tag(
+                painter,
+                Pos2::new(rect.left() + 82.0, rect.top() + 11.0),
+                tag,
+                color,
+            );
+        }
         theme::paint_text(
             painter,
             Pos2::new(rect.right(), rect.top() + 11.0),
@@ -3394,9 +3495,101 @@ impl HopRelayApp {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum CloseAction {
+    Proceed,
+    HideToTray,
+    None,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum PollKind {
+    Quick,
+    Detail,
+}
+
+fn poll_kind(has_detail: bool, on_laptop_tab: bool) -> PollKind {
+    if !has_detail || on_laptop_tab {
+        PollKind::Detail
+    } else {
+        PollKind::Quick
+    }
+}
+
+fn should_poll_now(config_exists: bool, polling: bool, hidden: bool, poll_due: bool) -> bool {
+    config_exists && !polling && !hidden && poll_due
+}
+
+fn laptop_detail_poll_due(detail_age: Option<Duration>, interval: Duration) -> bool {
+    match detail_age {
+        None => true,
+        Some(age) => age >= interval,
+    }
+}
+
+fn close_action(close_requested: bool, has_tray: bool, quit_requested: bool) -> CloseAction {
+    if !close_requested {
+        CloseAction::None
+    } else if has_tray && !quit_requested {
+        CloseAction::HideToTray
+    } else {
+        CloseAction::Proceed
+    }
+}
+
+impl HopRelayApp {
+    #[cfg(windows)]
+    pub fn attach_tray(&mut self, tray: crate::tray::Tray) {
+        self.tray = Some(tray);
+    }
+
+    #[cfg(windows)]
+    fn tray_state(&self) -> (bool, bool) {
+        match &self.tray {
+            Some(tray) => (true, tray.quit_requested()),
+            None => (false, false),
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn tray_state(&self) -> (bool, bool) {
+        (false, false)
+    }
+
+    #[cfg(windows)]
+    fn tray_is_hidden(&self) -> bool {
+        self.tray.as_ref().is_some_and(crate::tray::Tray::is_hidden)
+    }
+
+    #[cfg(not(windows))]
+    fn tray_is_hidden(&self) -> bool {
+        false
+    }
+
+    fn handle_close_request(&self, ctx: &egui::Context) {
+        let close_requested = ctx.input(|input| input.viewport().close_requested());
+        // In screenshot mode the app drives its own Close and must always exit.
+        let screenshot_mode = self.demo.is_some() && demo::screenshot_path().is_some();
+        let (has_tray, quit_requested) = if screenshot_mode {
+            (false, false)
+        } else {
+            self.tray_state()
+        };
+        if close_action(close_requested, has_tray, quit_requested) == CloseAction::HideToTray {
+            #[cfg(windows)]
+            if let Some(tray) = &self.tray {
+                tray.mark_hidden();
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+    }
+}
+
 impl eframe::App for HopRelayApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_events();
+        self.handle_close_request(ctx);
         self.poll_tunnels();
         self.maybe_poll(ctx);
         self.write_demo_screenshot(ctx);
@@ -3549,7 +3742,7 @@ mod tests {
     }
 
     fn app_with_config(dir: &tempfile::TempDir, targets: Vec<crate::model::Target>) -> HopRelayApp {
-        let mut app = HopRelayApp::new(test_paths(dir), None);
+        let mut app = HopRelayApp::new(test_paths(dir), None, None);
         app.config = Some(Config {
             schema_version: 1,
             gateways: vec![gateway(targets)],
@@ -3704,5 +3897,100 @@ mod tests {
         app.desired_tunnels.insert("plain".to_string(), true);
         app.poll_tunnels();
         assert_eq!(app.tunnels.state(&key("plain")), TunnelState::Off);
+    }
+
+    #[test]
+    fn polling_does_not_block_action_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_with_config(&dir, vec![target("bastion", Some(2222))]);
+        app.polling = true;
+        assert!(!app.busy, "polling must never set busy");
+        app.footer_message = None;
+        app.start_command(
+            Command::SaveConfig(app.config.clone().unwrap()),
+            "Saving configuration",
+        );
+        // no worker in tests: the command must reach the worker check instead
+        // of being silently dropped by the busy gate
+        let message = app.footer_message.as_ref().map(|entry| entry.0.as_str());
+        assert_eq!(message, Some("The background worker is not running."));
+    }
+
+    #[test]
+    fn status_polled_clears_polling_but_not_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_with_config(&dir, vec![target("bastion", Some(2222))]);
+        app.busy = true;
+        app.busy_label = Some("Saving configuration".to_string());
+        app.polling = true;
+        app.apply_event(Event::StatusPolled {
+            detail: true,
+            result: Ok(Box::new(status("Online", Some(1)))),
+        });
+        assert!(!app.polling);
+        assert!(app.busy, "an in-flight action must stay busy");
+        assert_eq!(app.busy_label.as_deref(), Some("Saving configuration"));
+    }
+
+    #[test]
+    fn poll_kind_is_detail_without_detail_data_or_on_laptop_tab() {
+        assert_eq!(poll_kind(false, false), PollKind::Detail);
+        assert_eq!(poll_kind(false, true), PollKind::Detail);
+        assert_eq!(poll_kind(true, true), PollKind::Detail);
+        assert_eq!(poll_kind(true, false), PollKind::Quick);
+    }
+
+    #[test]
+    fn should_poll_now_covers_the_decision_table() {
+        assert!(should_poll_now(true, false, false, true));
+        assert!(!should_poll_now(false, false, false, true), "no config");
+        assert!(!should_poll_now(true, true, false, true), "poll in flight");
+        assert!(!should_poll_now(true, false, true, true), "hidden in tray");
+        assert!(!should_poll_now(true, false, false, false), "not due yet");
+    }
+
+    #[test]
+    fn laptop_detail_poll_due_table() {
+        assert!(laptop_detail_poll_due(None, Duration::from_secs(60)));
+        assert!(laptop_detail_poll_due(
+            Some(Duration::from_secs(61)),
+            Duration::from_secs(60)
+        ));
+        assert!(!laptop_detail_poll_due(
+            Some(Duration::from_secs(30)),
+            Duration::from_secs(60)
+        ));
+    }
+
+    #[test]
+    fn close_action_hides_when_a_tray_is_present() {
+        assert_eq!(close_action(true, true, false), CloseAction::HideToTray);
+    }
+
+    #[test]
+    fn close_action_proceeds_without_tray_or_when_quitting() {
+        assert_eq!(close_action(true, false, false), CloseAction::Proceed);
+        assert_eq!(close_action(true, true, true), CloseAction::Proceed);
+    }
+
+    #[test]
+    fn close_action_is_none_without_a_close_request() {
+        assert_eq!(close_action(false, true, false), CloseAction::None);
+        assert_eq!(close_action(false, false, false), CloseAction::None);
+    }
+
+    #[test]
+    fn next_poll_is_scheduled_at_the_poll_interval() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_with_config(&dir, vec![target("bastion", Some(2222))]);
+        app.polling = true;
+        let before = Instant::now();
+        app.apply_event(Event::StatusPolled {
+            detail: true,
+            result: Ok(Box::new(status("Online", Some(1)))),
+        });
+        let next = app.next_poll_at.expect("a poll must be rescheduled");
+        assert!(next >= before + STATUS_POLL_INTERVAL);
+        assert!(next <= Instant::now() + STATUS_POLL_INTERVAL);
     }
 }

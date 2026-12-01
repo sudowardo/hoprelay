@@ -77,6 +77,20 @@ InModuleScope HopRelay {
             ($extra -join ',') | Should -Be '' -Because 'the bridge output must not add keys the GUI does not know'
         }
 
+        It 'exposes exactly the fixture property names in quick mode too' {
+            $request = [ordered]@{ action='GetStatus'; params=[ordered]@{ configPath=$script:configPath; outputDirectory=$script:outDir; quick=$true } }
+            $raw = Invoke-HopRelayBridgeRequest -RequestJson ($request | ConvertTo-Json -Depth 8 -Compress)
+            $response = $raw | ConvertFrom-Json
+            $response.ok | Should -BeTrue
+            $result = $response.data.gateways[0]
+            $actual = @($result.PSObject.Properties.Name | Sort-Object)
+            $expected = @($script:fixture.PSObject.Properties.Name | Sort-Object)
+            $missing = @($expected | Where-Object { $actual -notcontains $_ })
+            $extra = @($actual | Where-Object { $expected -notcontains $_ })
+            ($missing -join ',') | Should -Be '' -Because 'a quick response must carry the same key set with the detail readings null'
+            ($extra -join ',') | Should -Be '' -Because 'the bridge output must not add keys the GUI does not know'
+        }
+
         It 'keeps services entries to exactly name and reachable' {
             $request = [ordered]@{ action='GetStatus'; params=[ordered]@{ configPath=$script:configPath; outputDirectory=$script:outDir } }
             $raw = Invoke-HopRelayBridgeRequest -RequestJson ($request | ConvertTo-Json -Depth 8 -Compress)

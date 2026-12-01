@@ -40,7 +40,7 @@ $env:HOPRELAY_SCREENSHOT = "$env:TEMP\hoprelay-shot.png"   # writes a PNG after 
 ./target/release/hoprelay.exe
 ```
 
-Additional demo knobs: `HOPRELAY_DEMO_SETUP_OPEN=1` opens the bundle step on the Setup tab, and `HOPRELAY_DEMO_CONFIRM=1` shows the shutdown confirmation on the Laptop tab.
+Additional demo knobs: `HOPRELAY_DEMO_SETUP_OPEN=1` opens the bundle step on the Setup tab, `HOPRELAY_DEMO_CONFIRM=1` shows the shutdown confirmation on the Laptop tab, `HOPRELAY_DEMO=untrusted` shows the confirm-laptop row, `HOPRELAY_DEMO_HOSTKEY=1` pre-fills a fake fingerprint in it, and `HOPRELAY_DEMO_TRAY=1` enables the notification-area tray icon (off by default in demo mode so demo processes cannot linger hidden).
 
 Visual changes to the app follow the design language in `.devin/skills/hoprelay-design`; read it before changing layout, spacing, color, or type.
 

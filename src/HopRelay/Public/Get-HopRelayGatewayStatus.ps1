@@ -2,7 +2,9 @@ function Get-HopRelayGatewayStatus {
     [CmdletBinding()]
     param(
         [string]$ConfigPath = (Join-Path $env:APPDATA 'HopRelay\config.json'),
-        [string]$Gateway
+        [string]$Gateway,
+        # Quick mode asks the gateway only for the cheap readings; the detail keys come back null.
+        [switch]$Quick
     )
     $gateways = Import-HrConfig -Path $ConfigPath
     if ($Gateway) {
@@ -56,9 +58,9 @@ function Get-HopRelayGatewayStatus {
 
         $status.ConnectMs = [int]$stopwatch.ElapsedMilliseconds
         $status.CollectedAtUtc = [DateTime]::UtcNow.ToString('o')
-        $remoteScript = Get-HrStatusRemoteScript -VpnAdapterPattern $gw.vpnAdapterPattern -Targets @($gw.targets)
+        $remoteScript = Get-HrStatusRemoteScript -VpnAdapterPattern $gw.vpnAdapterPattern -Targets @($gw.targets) -Quick:$Quick
         try {
-            $ssh = Invoke-HrSsh -Gateway $gw -RemoteCommand (Get-HrStdinScriptCommand) -StandardInput $remoteScript
+            $ssh = Invoke-HrSsh -Gateway $gw -RemoteCommand (Get-HrStdinScriptCommand) -StandardInput (ConvertTo-HrStdinScriptPayload -Script $remoteScript)
         }
         catch {
             $ssh = [pscustomobject]@{ ExitCode=1; StdOut=''; StdErr=$_.Exception.Message }

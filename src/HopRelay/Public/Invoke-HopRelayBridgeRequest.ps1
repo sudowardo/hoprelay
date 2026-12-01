@@ -71,6 +71,7 @@ function Invoke-HopRelayBridgeRequest {
                 $statusParams = @{}
                 if ($hasConfigPath) { $statusParams['ConfigPath'] = $configPath }
                 if (& $hasParam 'gateway') { $statusParams['Gateway'] = [string]$params.gateway }
+                if (& $hasParam 'quick') { $statusParams['Quick'] = [bool]$params.quick }
                 $items = @(Get-HopRelayGatewayStatus @statusParams)
                 $mapped = @(foreach ($item in $items) {
                     # Built with @() and stored as a property value so both engines serialize zero or one entry as a JSON array.

@@ -8,6 +8,7 @@ pub enum DemoState {
     Vpn,
     Battery,
     ServiceDown,
+    Untrusted,
 }
 
 impl DemoState {
@@ -19,6 +20,7 @@ impl DemoState {
             "vpn" => Some(Self::Vpn),
             "battery" => Some(Self::Battery),
             "service-down" => Some(Self::ServiceDown),
+            "untrusted" => Some(Self::Untrusted),
             _ => None,
         }
     }
@@ -87,10 +89,15 @@ pub fn gateway() -> Gateway {
 }
 
 pub fn status(state: DemoState) -> GatewayStatus {
-    if state == DemoState::Off {
+    if state == DemoState::Off || state == DemoState::Untrusted {
+        let state_name = if state == DemoState::Off {
+            "Unreachable"
+        } else {
+            "UntrustedHostKey"
+        };
         return serde_json::from_value(serde_json::json!({
             "gateway": "hp-laptop",
-            "state": "Unreachable",
+            "state": state_name,
             "detail": "192.0.2.11:22",
             "computerName": null,
             "batteryPercent": null,

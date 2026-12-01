@@ -62,6 +62,8 @@ While plugged in, the battery is only a plug icon; the level appears as a gauge 
 
 The Laptop tab has a Shut down button beside the headline, with no shortcut, confirmed in place. Reset on the Setup tab follows the same rule. The VPN drops when the laptop sleeps and it is on Wi-Fi, so there is no schedule and no wake from the PC.
 
+Closing the window hides the app to the notification area; quitting is only from the tray icon's menu.
+
 ## Where a new feature goes
 
 1. It tells whether the relay works right now: Relay tab, on the link it belongs to.

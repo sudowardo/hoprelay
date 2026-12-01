@@ -19,6 +19,7 @@ pub enum Command {
     },
     PollStatus {
         gateway: Option<String>,
+        detail: bool,
     },
     ScanHostKey {
         host: String,
@@ -53,7 +54,10 @@ pub enum Event {
     ConfigSaved(Result<Vec<String>, String>),
     KeyGenerated(Result<(), String>),
     BundleCreated(Result<BundleResult, String>),
-    StatusPolled(Result<Box<GatewayStatus>, String>),
+    StatusPolled {
+        detail: bool,
+        result: Result<Box<GatewayStatus>, String>,
+    },
     HostKeyScanned(Result<HostKeyInfo, String>),
     HostKeyTrusted(Result<(), String>),
     ResetPreviewed(Result<Vec<ResetItem>, String>),
@@ -116,9 +120,10 @@ fn handle_command(bridge: &Bridge, paths: &AppPaths, command: Command) -> Event 
             output_path,
             keep_awake,
         )),
-        Command::PollStatus { gateway } => {
-            Event::StatusPolled(poll_status(bridge, gateway).map(Box::new))
-        }
+        Command::PollStatus { gateway, detail } => Event::StatusPolled {
+            detail,
+            result: poll_status(bridge, gateway, detail).map(Box::new),
+        },
         Command::ScanHostKey { host, port } => Event::HostKeyScanned(scan_host_key(host, port)),
         Command::TrustHostKey { line } => {
             Event::HostKeyTrusted(hostkey::trust(&paths.known_hosts_path, &line))
@@ -193,12 +198,23 @@ fn create_bundle(
     serde_json::from_value(data).map_err(|e| format!("Could not understand bundle data: {e}"))
 }
 
-fn poll_status(bridge: &Bridge, gateway: Option<String>) -> Result<GatewayStatus, String> {
+fn status_params(gateway: Option<String>, detail: bool) -> serde_json::Value {
     let mut params = serde_json::json!({});
     if let Some(gateway) = gateway {
         params["gateway"] = serde_json::Value::String(gateway);
     }
-    let data = bridge.call("GetStatus", params)?;
+    if !detail {
+        params["quick"] = serde_json::Value::Bool(true);
+    }
+    params
+}
+
+fn poll_status(
+    bridge: &Bridge,
+    gateway: Option<String>,
+    detail: bool,
+) -> Result<GatewayStatus, String> {
+    let data = bridge.call("GetStatus", status_params(gateway, detail))?;
     let statuses: Vec<GatewayStatus> = serde_json::from_value(
         data.get("gateways")
             .cloned()
@@ -248,5 +264,29 @@ fn shutdown_gateway(bridge: &Bridge, gateway: Option<String>) -> Result<(), Stri
         Ok(())
     } else {
         Err("The engine did not confirm the shutdown request.".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::status_params;
+
+    #[test]
+    fn quick_poll_params_include_the_quick_flag() {
+        let params = status_params(Some("hp-laptop".to_string()), false);
+        assert_eq!(params["quick"], serde_json::json!(true));
+        assert_eq!(params["gateway"], serde_json::json!("hp-laptop"));
+    }
+
+    #[test]
+    fn detail_poll_params_omit_the_quick_flag() {
+        let params = status_params(Some("hp-laptop".to_string()), true);
+        assert!(params.get("quick").is_none());
+        assert_eq!(params["gateway"], serde_json::json!("hp-laptop"));
+    }
+
+    #[test]
+    fn params_omit_gateway_when_none() {
+        assert!(status_params(None, false).get("gateway").is_none());
     }
 }
