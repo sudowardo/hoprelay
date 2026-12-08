@@ -1,6 +1,6 @@
 function Join-HrNativeArgumentLine {
     [CmdletBinding()]
-    param([Parameter(Mandatory=$true)][AllowEmptyCollection()][string[]]$Arguments)
+    param([Parameter(Mandatory=$true)][AllowEmptyCollection()][AllowEmptyString()][string[]]$Arguments)
     $quoted = foreach ($argument in $Arguments) {
         if ($null -eq $argument -or $argument -eq '') {
             '""'

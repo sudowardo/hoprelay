@@ -69,5 +69,16 @@ InModuleScope HopRelay {
             $result.ExitCode | Should -Be 0
             Should -Not -Invoke Stop-HrProcess
         }
+
+        It 'passes -- before the gateway host to prevent option injection' {
+            Invoke-HrSsh -Gateway $script:gateway -RemoteCommand 'hostname' | Out-Null
+            $script:startCalls[0].ArgumentList | Should -Match '-- 192\.0\.2\.11 hostname$'
+        }
+
+        It 'throws a clear error when ssh is not on PATH' {
+            Mock Get-Command { }
+            { Invoke-HrSsh -Gateway $script:gateway -RemoteCommand 'hostname' } | Should -Throw '*ssh was not found on PATH*'
+            Should -Not -Invoke Start-Process
+        }
     }
 }

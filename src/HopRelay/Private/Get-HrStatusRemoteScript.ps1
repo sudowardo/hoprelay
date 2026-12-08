@@ -41,11 +41,13 @@ try {
     } catch { }
 #__HR_FULL_END__
 __VPN_LINE__
+#__HR_FULL_BEGIN__
     try {
         $zones = @(Get-CimInstance -Namespace 'root/wmi' -ClassName MSAcpi_ThermalZoneTemperature)
         if ($zones.Count -gt 0) { $r.temperatureCelsius = [math]::Round((($zones | Measure-Object -Property CurrentTemperature -Maximum).Maximum / 10) - 273.15, 1) }
         else { $r.temperatureDetail = 'No ACPI thermal zone is exposed.' }
     } catch { $r.temperatureDetail = $_.Exception.Message }
+#__HR_FULL_END__
 
     try {
         $r.pendingRestart = ((Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending'))
@@ -162,7 +164,10 @@ __VPN_LINE__
                 if ($probe.async.AsyncWaitHandle.WaitOne($remaining, $false)) { $probe.client.EndConnect($probe.async); $reachable = $true }
             }
         } catch { $reachable = $false }
-        finally { $probe.client.Close() }
+        finally {
+            if ($null -ne $probe.async) { try { $probe.async.AsyncWaitHandle.Close() } catch { } }
+            $probe.client.Close()
+        }
         $services += [ordered]@{ name = $probe.name; reachable = $reachable }
     }
     # Assigned as a property value (never piped on its own) so Windows PowerShell 5.1 keeps a one-element list as a JSON array.
@@ -174,7 +179,7 @@ __VPN_LINE__
     $quote = { param([string]$Text) "'" + ($Text -replace "'", "''") + "'" }
     $vpnLine = ''
     if (-not [string]::IsNullOrEmpty($VpnAdapterPattern)) {
-        $vpnLine = "    try { `$r.vpnAdaptersUp = @(Get-NetAdapter -ErrorAction Stop | Where-Object { `$_.InterfaceDescription -like $(& $quote $VpnAdapterPattern) -and `$_.Status -eq 'Up' }).Count } catch { }"
+        $vpnLine = "    try { `$r.vpnAdaptersUp = @([System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object { `$_.OperationalStatus -eq 'Up' -and `$_.NetworkInterfaceType -ne 'Loopback' -and `$_.Description -like $(& $quote $VpnAdapterPattern) }).Count } catch { }"
     }
     $targetLiterals = @(foreach ($target in @($Targets)) {
         if ($null -eq $target) { continue }

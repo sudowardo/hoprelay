@@ -9,6 +9,7 @@ function New-HrCheckResult {
         [AllowNull()]$LikelyCause
     )
     [pscustomobject]@{
+        PSTypeName = 'HopRelay.CheckResult'
         Gateway = $GatewayName
         Target = $TargetName
         Check = $Check

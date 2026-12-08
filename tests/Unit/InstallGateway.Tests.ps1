@@ -94,5 +94,72 @@ InModuleScope HopRelay {
             { Install-HopRelayGateway -AllowedClientAddress 'not-an-address' -PublicKey $script:key } | Should -Throw '*not a valid IPv4*'
             Should -Not -Invoke Get-HrSshdService
         }
+
+        It 'handles UnauthorizedAccessException during WhatIf on AuthorizedKey with a warning and WouldApply' {
+            Mock Test-HrIsAdministrator { $false }
+            Mock Test-HrSshdStep { $true }
+            Mock Test-HrFirewallStep { $true }
+            Mock Test-HrAuthorizedKeyStep { throw (New-Object System.UnauthorizedAccessException 'Access denied') }
+
+            $warnings = $null
+            $result = @(Install-HopRelayGateway -AllowedClientAddress 192.0.2.20 -PublicKey $script:key -WhatIf -WarningVariable warnings)
+            $result[2].Step | Should -Be 'AuthorizedKey'
+            $result[2].Status | Should -Be 'WouldApply'
+            @($warnings | Where-Object { $_ -match 'administrators_authorized_keys' }).Count | Should -Be 1
+        }
+
+        It 'warns for non-default SshPort missing from sshd_config even when Sshd is AlreadyCompliant' {
+            Mock Test-HrSshdStep { $true }
+            Mock Test-HrFirewallStep { $true }
+            Mock Test-HrAuthorizedKeyStep { $true }
+            Mock Get-HrSshdConfigContent { @('#Port 22') }
+
+            $warnings = $null
+            $result = @(Install-HopRelayGateway -AllowedClientAddress 192.0.2.20 -PublicKey $script:key -SshPort 2222 -WarningVariable warnings)
+            $result[0].Status | Should -Be 'AlreadyCompliant'
+            @($warnings | Where-Object { $_ -match 'Port 2222' }).Count | Should -Be 1
+        }
+    }
+
+    Describe 'Install and Uninstall AuthorizedKey rotation' {
+        BeforeEach {
+            $script:statePath = Join-Path $TestDrive 'rotation-state.json'
+            $script:keyPath = Join-Path $TestDrive 'rotated_authorized_keys'
+            New-Item -ItemType Directory -Path $TestDrive -Force | Out-Null
+            Remove-Item -LiteralPath $script:statePath -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $script:keyPath -Force -ErrorAction SilentlyContinue
+            Mock Get-HrStatePath { $script:statePath }
+            Mock Test-HrIsAdministrator { $true }
+            Mock Get-HrSshdService { [pscustomobject]@{ StartType='Automatic'; Status='Running' } }
+            Mock Test-HrSshdStep { $true }
+            Mock Test-HrFirewallStep { $true }
+            Mock Get-HrAdministratorsAuthorizedKeysPath { $script:keyPath }
+            Mock Get-HrFileSddl { 'ORIG-SDDL' }
+            $script:restoredSddl = $null
+            Mock Set-HrFileSddl { param($Path,$Sddl) $script:restoredSddl = $Sddl }
+            Mock Set-HrAdminOnlyAcl { }
+            Mock Test-HrAdminOnlyAcl { $true }
+        }
+
+        It 'merges rotated keys into addedKeys while preserving baseline and removes all rotated keys on uninstall' {
+            $keyA = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEkeyAexample= clientA'
+            $keyB = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEkeyBexample= clientB'
+            [IO.File]::WriteAllText($script:keyPath, "ssh-rsa AAAA preexisting`r`n", (New-Object Text.UTF8Encoding $false))
+
+            Install-HopRelayGateway -AllowedClientAddress 192.0.2.20 -PublicKey $keyA | Out-Null
+            Mock Get-HrFileSddl { 'ADMIN-ONLY-SDDL' }
+            Install-HopRelayGateway -AllowedClientAddress 192.0.2.20 -PublicKey $keyB | Out-Null
+
+            $state = Get-Content -LiteralPath $script:statePath -Raw | ConvertFrom-Json
+            $authPrior = $state.steps[0].prior
+            $authPrior.fileExisted | Should -BeTrue
+            $authPrior.sddl | Should -Be 'ORIG-SDDL'
+            @($authPrior.addedKeys) | Should -Be @($keyA, $keyB)
+
+            Uninstall-HopRelayGateway | Out-Null
+            [IO.File]::ReadAllText($script:keyPath) | Should -Be "ssh-rsa AAAA preexisting`r`n"
+            $script:restoredSddl | Should -Be 'ORIG-SDDL'
+            Test-Path -LiteralPath $script:statePath | Should -BeFalse
+        }
     }
 }

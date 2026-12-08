@@ -4,8 +4,13 @@ function Invoke-HrSsh {
         [Parameter(Mandatory=$true)][psobject]$Gateway,
         [Parameter(Mandatory=$true)][string]$RemoteCommand,
         [string]$StandardInput,
-        [int]$TimeoutSeconds = 30
+        [ValidateRange(1, [int]::MaxValue)][int]$TimeoutSeconds = 30
     )
+    $sshCommands = @(Get-Command ssh -CommandType Application -ErrorAction SilentlyContinue | Where-Object { $null -ne $_ })
+    if ($sshCommands.Count -eq 0) {
+        throw 'ssh was not found on PATH. Install OpenSSH client tools before running HopRelay diagnostics.'
+    }
+
     $identity = Expand-HrHomePath -Path $Gateway.identityFile
     $hasStandardInput = $PSBoundParameters.ContainsKey('StandardInput')
     $arguments = @('-F','none')
@@ -21,12 +26,14 @@ function Invoke-HrSsh {
         '-i',$identity,
         '-p',([string]$Gateway.port),
         '-l',$Gateway.user,
+        '--',
         $Gateway.host,
         $RemoteCommand
     )
     $stdoutPath = [IO.Path]::GetTempFileName()
     $stderrPath = [IO.Path]::GetTempFileName()
     $stdinPath = $null
+    $process = $null
     try {
         # Start-Process joins string arrays without re-quoting them, so paths containing spaces need an explicit native command line.
         $argumentLine = Join-HrNativeArgumentLine -Arguments $arguments
@@ -67,6 +74,9 @@ function Invoke-HrSsh {
         }
     }
     finally {
+        if ($process -is [System.IDisposable]) {
+            $process.Dispose()
+        }
         # Temp-file cleanup is best-effort because the SSH result has already been captured.
         $tempPaths = @($stdoutPath, $stderrPath)
         if ($null -ne $stdinPath) { $tempPaths += $stdinPath }

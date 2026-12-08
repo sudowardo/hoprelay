@@ -131,6 +131,8 @@ impl GatewayStatus {
     fn copy_detail_readings_from(&mut self, previous: &GatewayStatus) {
         self.last_boot_utc = previous.last_boot_utc.clone();
         self.uptime_seconds = previous.uptime_seconds;
+        self.temperature_celsius = previous.temperature_celsius;
+        self.temperature_detail = previous.temperature_detail.clone();
         self.sleep_on_ac_seconds = previous.sleep_on_ac_seconds;
         self.lid_action_on_ac = previous.lid_action_on_ac;
         self.network_kind = previous.network_kind.clone();
@@ -556,6 +558,8 @@ mod validation_tests {
         let mut status = detail_status(gateway, state);
         status.last_boot_utc = None;
         status.uptime_seconds = None;
+        status.temperature_celsius = None;
+        status.temperature_detail = None;
         status.sleep_on_ac_seconds = None;
         status.lid_action_on_ac = None;
         status.network_kind = None;
@@ -576,6 +580,7 @@ mod validation_tests {
     fn quick_merge_carries_detail_readings_when_both_online() {
         let previous = detail_status("hp-laptop", "Online");
         let merged = merge_quick_status(Some(&previous), quick_status("hp-laptop", "Online"));
+        assert_eq!(merged.temperature_celsius, Some(43.0));
         assert_eq!(merged.cpu_percent, Some(12));
         assert_eq!(merged.network_kind.as_deref(), Some("Wi-Fi"));
         assert_eq!(merged.memory_total_bytes, Some(1000));

@@ -123,5 +123,45 @@ InModuleScope HopRelay {
                 $_.Exception.Message | Should -Match "Unknown property 'typo'"
             }
         }
+
+        It 'rejects non-object JSON roots such as null and arrays' {
+            foreach ($raw in @('null', '[]', '[{"schemaVersion":1}]')) {
+                [IO.File]::WriteAllText($script:configPath, $raw)
+                { Import-HrConfig -Path $script:configPath } | Should -Throw '*Config root must be a JSON object*'
+            }
+        }
+
+        It 'rejects non-object gateway and target entries' {
+            [IO.File]::WriteAllText($script:configPath, '{"schemaVersion":1,"gateways":[123]}')
+            { Import-HrConfig -Path $script:configPath } | Should -Throw '*gateway at index 0 must be a JSON object*'
+
+            [IO.File]::WriteAllText($script:configPath, '{"schemaVersion":1,"gateways":[{"name":"lab-gw","host":"192.0.2.11","user":"EXAMPLE\\alice","identityFile":"~/.ssh/key","targets":[123]}]}')
+            { Import-HrConfig -Path $script:configPath } | Should -Throw "*target at index 0 of gateway 'lab-gw' must be a JSON object*"
+        }
+
+        It 'rejects host and user values starting with a hyphen to prevent SSH option injection' {
+            Write-ConfigObject @{ schemaVersion=1; gateways=@(@{ name='lab-gw'; host='-oProxyCommand=calc'; user='EXAMPLE\alice'; identityFile='~/.ssh/key' }) }
+            { Import-HrConfig -Path $script:configPath } | Should -Throw '*Invalid host*'
+
+            Write-ConfigObject @{ schemaVersion=1; gateways=@(@{ name='lab-gw'; host='192.0.2.11'; user='-oProxyCommand=calc'; identityFile='~/.ssh/key' }) }
+            { Import-HrConfig -Path $script:configPath } | Should -Throw '*Invalid user*'
+
+            Write-ConfigObject @{ schemaVersion=1; gateways=@(@{ name='lab-gw'; host='192.0.2.11'; user='EXAMPLE\alice'; identityFile='~/.ssh/key'; targets=@(@{ name='bastion'; host='-bad.example.com'; user='-baduser' }) }) }
+            try {
+                Import-HrConfig -Path $script:configPath
+                throw 'expected validation to fail'
+            } catch {
+                $_.Exception.Message | Should -Match "Invalid host for target 'bastion'"
+                $_.Exception.Message | Should -Match "Invalid user for target 'bastion'"
+            }
+        }
+
+        It 'rejects double quotes in identityFile' {
+            Write-ConfigObject @{ schemaVersion=1; gateways=@(@{ name='lab-gw'; host='192.0.2.11'; user='EXAMPLE\alice'; identityFile='~/.ssh/bad"key' }) }
+            { Import-HrConfig -Path $script:configPath } | Should -Throw '*Invalid identityFile*'
+
+            Write-ConfigObject @{ schemaVersion=1; gateways=@(@{ name='lab-gw'; host='192.0.2.11'; user='EXAMPLE\alice'; identityFile='~/.ssh/key'; targets=@(@{ name='bastion'; host='bastion.example.com'; identityFile='~/.ssh/bad"key' }) }) }
+            { Import-HrConfig -Path $script:configPath } | Should -Throw "*Invalid identityFile for target 'bastion'*"
+        }
     }
 }

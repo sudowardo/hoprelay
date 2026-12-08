@@ -227,7 +227,7 @@ Default path: `$env:APPDATA\HopRelay\config.json`.
 - `identityFile`: gateway identity file is required. Target identity file is optional. Paths may start with `~`.
 - `localPort`: optional, per target, an integer from 1024 through 65535. When present, the desktop app can publish the target at `127.0.0.1:<localPort>` on this PC. All `localPort` values and `socksPort` share one namespace across the whole config and must be unique, because they all bind loopback ports on the client.
 - `socksPort`: optional. When present, a separate `<gateway>-socks` host is generated with `DynamicForward 127.0.0.1:<port>`.
-- `vpnAdapterPattern`: optional `Get-NetAdapter` `InterfaceDescription` wildcard pattern checked on the gateway.
+- `vpnAdapterPattern`: optional network adapter description wildcard pattern checked on the gateway (matches the `InterfaceDescription` values shown by `Get-NetAdapter`, queried via `.NET` `NetworkInterface` for low overhead).
 - Unknown properties are validation errors so misspellings are not silently ignored.
 
 ## Additional engine commands

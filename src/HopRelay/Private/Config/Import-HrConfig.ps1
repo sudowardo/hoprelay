@@ -1,15 +1,3 @@
-function Test-HrJsonInteger {
-    param([AllowNull()]$Value)
-    if ($null -eq $Value -or $Value -is [bool]) { return $false }
-    $integerTypes = @([byte],[sbyte],[int16],[uint16],[int32],[uint32],[int64],[uint64])
-    return ($integerTypes -contains $Value.GetType())
-}
-
-function Test-HrConfigString {
-    param([AllowNull()]$Value)
-    return ($Value -is [string] -and -not [string]::IsNullOrEmpty($Value))
-}
-
 function Import-HrConfig {
     [CmdletBinding()]
     param(
@@ -26,6 +14,11 @@ function Import-HrConfig {
         throw "HopRelay config file '$Path' is not valid JSON: $($_.Exception.Message)"
     }
 
+    # Check leading '{' as well because ConvertFrom-Json in PowerShell 7 unrolls a single-element root array.
+    if (-not (Test-HrJsonObject -Value $config) -or -not $raw.TrimStart().StartsWith('{')) {
+        throw "Invalid HopRelay config '$Path':`n - Config root must be a JSON object."
+    }
+
     $errors = New-Object System.Collections.Generic.List[string]
     $allowedRoot = @('schemaVersion','gateways')
     foreach ($p in $config.PSObject.Properties.Name) {
@@ -34,13 +27,13 @@ function Import-HrConfig {
     if ($null -eq $config.schemaVersion -or -not (Test-HrJsonInteger -Value $config.schemaVersion) -or $config.schemaVersion -ne 1) {
         $errors.Add('schemaVersion must be 1.')
     }
-    $gateways = @($config.gateways)
-    if ($null -eq $config.gateways -or $config.gateways -isnot [System.Collections.IEnumerable] -or $config.gateways -is [string] -or $gateways.Count -eq 0) {
+
+    $hasValidGatewaysArray = ($null -ne $config.gateways -and $config.gateways -is [System.Collections.IEnumerable] -and $config.gateways -isnot [string])
+    $gateways = if ($hasValidGatewaysArray) { @($config.gateways) } else { @() }
+    if (-not $hasValidGatewaysArray -or $gateways.Count -eq 0) {
         $errors.Add('gateways must be a non-empty array.')
     }
 
-    $namePattern = '^[a-z0-9][a-z0-9-]{0,62}$'
-    $adapterPattern = '^[\w .*?()\-]+$'
     $allowedGateway = @('name','host','port','user','identityFile','socksPort','vpnAdapterPattern','targets')
     $allowedTarget = @('name','host','port','user','identityFile','localPort')
     $aliases = @{}
@@ -50,52 +43,34 @@ function Import-HrConfig {
     $index = 0
     foreach ($gateway in $gateways) {
         $index++
-        $label = if ($null -ne $gateway.name) { "gateway '$($gateway.name)'" } else { "gateway at index $($index - 1)" }
-        foreach ($p in $gateway.PSObject.Properties.Name) {
-            if ($allowedGateway -notcontains $p) { $errors.Add("Unknown property '$p' on $label.") }
+        $defaultLabel = "gateway at index $($index - 1)"
+        if (-not (Test-HrJsonObject -Value $gateway)) {
+            $errors.Add("$defaultLabel must be a JSON object.")
+            continue
         }
-        if (-not (Test-HrConfigString -Value $gateway.name) -or $gateway.name -cnotmatch $namePattern) {
-            $errors.Add("Invalid name for $label; expected lowercase letters, digits, and hyphens, starting with a letter or digit.")
-        }
-        else {
-            if ($aliases.ContainsKey($gateway.name)) { $errors.Add("Duplicate Host alias '$($gateway.name)'.") }
-            else { $aliases[$gateway.name] = $true }
-        }
-        if (-not (Test-HrConfigString -Value $gateway.host) -or $gateway.host -match '[\s\x00-\x1f\x7f]') {
-            $errors.Add("Invalid host for $label; host is required and cannot contain whitespace or control characters.")
-        }
-        if (-not (Test-HrConfigString -Value $gateway.user) -or $gateway.user -match '\s') {
-            $errors.Add("Invalid user for $label; user is required and cannot contain whitespace.")
-        }
-        if (-not (Test-HrConfigString -Value $gateway.identityFile) -or $gateway.identityFile -match '[\r\n]') {
-            $errors.Add("Invalid identityFile for $label; identityFile is required and cannot contain newlines.")
-        }
-        $port = 22
-        if ($null -ne $gateway.port) {
-            $n = 0
-            if (-not (Test-HrJsonInteger -Value $gateway.port) -or -not [int]::TryParse([string]$gateway.port, [ref]$n) -or $n -lt 1 -or $n -gt 65535) {
-                $errors.Add("Invalid port for $label; expected an integer from 1 through 65535.")
-            } else { $port = $n }
-        }
+        $label = if (Test-HrConfigString -Value $gateway.name) { "gateway '$($gateway.name)'" } else { $defaultLabel }
+        $port = Get-HrValidatedHostPort -Entry $gateway -Label $label -AllowedProperties $allowedGateway -Aliases $aliases -ValidationErrors $errors -RequireUserAndIdentity
+
         $socksPort = $null
         if ($null -ne $gateway.socksPort) {
-            $n = 0
-            if (-not (Test-HrJsonInteger -Value $gateway.socksPort) -or -not [int]::TryParse([string]$gateway.socksPort, [ref]$n) -or $n -lt 1024 -or $n -gt 65535) {
+            if (-not (Test-HrPortValue -Value $gateway.socksPort -Min 1024 -Max 65535)) {
                 $errors.Add("Invalid socksPort for $label; expected an integer from 1024 through 65535.")
-            } else {
-                $socksPort = $n
-                if ($localPorts.ContainsKey($n)) { $errors.Add("Duplicate local port $n.") }
-                else { $localPorts[$n] = $true }
+            }
+            else {
+                $socksPort = [int]$gateway.socksPort
+                if ($localPorts.ContainsKey($socksPort)) { $errors.Add("Duplicate local port $socksPort.") }
+                else { $localPorts[$socksPort] = $true }
             }
         }
-        if ($null -ne $gateway.vpnAdapterPattern -and (-not (Test-HrConfigString -Value $gateway.vpnAdapterPattern) -or $gateway.vpnAdapterPattern -cnotmatch $adapterPattern)) {
+        if ($null -ne $gateway.vpnAdapterPattern -and -not (Test-HrVpnAdapterPattern -Value $gateway.vpnAdapterPattern)) {
             $errors.Add("Invalid vpnAdapterPattern for $label.")
         }
-        if ($null -ne $socksPort -and -not [string]::IsNullOrEmpty($gateway.name)) {
+        if ($null -ne $socksPort -and (Test-HrAliasName -Value $gateway.name)) {
             $socksAlias = "$($gateway.name)-socks"
             if ($aliases.ContainsKey($socksAlias)) { $errors.Add("Duplicate Host alias '$socksAlias'.") }
             else { $aliases[$socksAlias] = $true }
         }
+
         $targets = @()
         if ($null -ne $gateway.targets) {
             if ($gateway.targets -isnot [System.Collections.IEnumerable] -or $gateway.targets -is [string]) {
@@ -105,42 +80,22 @@ function Import-HrConfig {
                 $tindex = 0
                 foreach ($target in $gateway.targets) {
                     $tindex++
-                    $tlabel = if ($null -ne $target.name) { "target '$($target.name)'" } else { "target at index $($tindex - 1) of $label" }
-                    foreach ($p in $target.PSObject.Properties.Name) {
-                        if ($allowedTarget -notcontains $p) { $errors.Add("Unknown property '$p' on $tlabel.") }
+                    $defaultTargetLabel = "target at index $($tindex - 1) of $label"
+                    if (-not (Test-HrJsonObject -Value $target)) {
+                        $errors.Add("$defaultTargetLabel must be a JSON object.")
+                        continue
                     }
-                    if (-not (Test-HrConfigString -Value $target.name) -or $target.name -cnotmatch $namePattern) {
-                        $errors.Add("Invalid name for $tlabel; expected lowercase letters, digits, and hyphens, starting with a letter or digit.")
-                    }
-                    else {
-                        if ($aliases.ContainsKey($target.name)) { $errors.Add("Duplicate Host alias '$($target.name)'.") }
-                        else { $aliases[$target.name] = $true }
-                    }
-                    if (-not (Test-HrConfigString -Value $target.host) -or $target.host -match '[\s\x00-\x1f\x7f]') {
-                        $errors.Add("Invalid host for $tlabel; host is required and cannot contain whitespace or control characters.")
-                    }
-                    $tport = 22
-                    if ($null -ne $target.port) {
-                        $n = 0
-                        if (-not (Test-HrJsonInteger -Value $target.port) -or -not [int]::TryParse([string]$target.port, [ref]$n) -or $n -lt 1 -or $n -gt 65535) {
-                            $errors.Add("Invalid port for $tlabel; expected an integer from 1 through 65535.")
-                        } else { $tport = $n }
-                    }
-                    if ($null -ne $target.user -and ($target.user -isnot [string] -or [string]::IsNullOrEmpty($target.user) -or $target.user -match '\s')) {
-                        $errors.Add("Invalid user for $tlabel; user cannot contain whitespace.")
-                    }
-                    if ($null -ne $target.identityFile -and ($target.identityFile -isnot [string] -or [string]::IsNullOrEmpty($target.identityFile) -or $target.identityFile -match '[\r\n]')) {
-                        $errors.Add("Invalid identityFile for $tlabel; identityFile cannot contain newlines.")
-                    }
+                    $tlabel = if (Test-HrConfigString -Value $target.name) { "target '$($target.name)'" } else { $defaultTargetLabel }
+                    $tport = Get-HrValidatedHostPort -Entry $target -Label $tlabel -AllowedProperties $allowedTarget -Aliases $aliases -ValidationErrors $errors
                     $localPort = $null
                     if ($null -ne $target.localPort) {
-                        $n = 0
-                        if (-not (Test-HrJsonInteger -Value $target.localPort) -or -not [int]::TryParse([string]$target.localPort, [ref]$n) -or $n -lt 1024 -or $n -gt 65535) {
+                        if (-not (Test-HrPortValue -Value $target.localPort -Min 1024 -Max 65535)) {
                             $errors.Add("Invalid localPort for $tlabel; expected an integer from 1024 through 65535.")
-                        } else {
-                            $localPort = $n
-                            if ($localPorts.ContainsKey($n)) { $errors.Add("Duplicate local port $n.") }
-                            else { $localPorts[$n] = $true }
+                        }
+                        else {
+                            $localPort = [int]$target.localPort
+                            if ($localPorts.ContainsKey($localPort)) { $errors.Add("Duplicate local port $localPort.") }
+                            else { $localPorts[$localPort] = $true }
                         }
                     }
                     $targets += [pscustomobject]@{
@@ -154,6 +109,7 @@ function Import-HrConfig {
                 }
             }
         }
+
         $result += [pscustomobject]@{
             name = [string]$gateway.name
             host = [string]$gateway.host

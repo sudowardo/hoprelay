@@ -6,6 +6,7 @@ function Read-HrPrompt {
         [string]$Default,
         [string]$Pattern,
         [string]$PatternHint,
+        [scriptblock]$Validate,
         [switch]$Required
     )
     [void]$Id
@@ -23,6 +24,11 @@ function Read-HrPrompt {
         }
         if (-not [string]::IsNullOrEmpty($Pattern) -and $answer -cnotmatch $Pattern) {
             $hint = if ([string]::IsNullOrEmpty($PatternHint)) { "Enter a value matching '$Pattern'." } else { $PatternHint }
+            Write-Warning $hint
+            continue
+        }
+        if ($null -ne $Validate -and -not (& $Validate $answer)) {
+            $hint = if ([string]::IsNullOrEmpty($PatternHint)) { 'Enter a valid value.' } else { $PatternHint }
             Write-Warning $hint
             continue
         }

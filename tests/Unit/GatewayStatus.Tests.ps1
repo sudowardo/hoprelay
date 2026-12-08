@@ -217,7 +217,7 @@ InModuleScope HopRelay {
 
         It 'asks the generator for the quick script only when -Quick is set' {
             $target = [ordered]@{ name='bastion'; host='bastion.example.com'; port=2200 }
-            $gateway = [ordered]@{ name='lab-gw'; host='192.0.2.11'; port=22; user='EXAMPLElice'; identityFile=(Join-Path $script:testRoot 'id_ed25519'); vpnAdapterPattern='Fortinet*'; targets=@($target) }
+            $gateway = [ordered]@{ name='lab-gw'; host='192.0.2.11'; port=22; user='EXAMPLE\alice'; identityFile=(Join-Path $script:testRoot 'id_ed25519'); vpnAdapterPattern='Fortinet*'; targets=@($target) }
             Write-HrUtf8NoBomFile -Path $script:configPath -Content ([ordered]@{ schemaVersion=1; gateways=@($gateway) } | ConvertTo-Json -Depth 10)
             $script:sshResult = [pscustomobject]@{ ExitCode=0; StdOut='{"computerName":"GW01"}'; StdErr='' }
             $expectedTarget = [pscustomobject]@{ name='bastion'; host='bastion.example.com'; port=2200 }
@@ -292,12 +292,12 @@ InModuleScope HopRelay {
 
         It 'quick mode drops the expensive detail readings but keeps the cheap ones' {
             $script = Get-HrStatusRemoteScript -VpnAdapterPattern 'Fortinet*' -Targets @($script:targetA) -Quick
-            foreach ($probe in @('Get-NetFirewallRule', 'powercfg', 'netsh', 'Win32_PerfRawData_PerfOS_Processor', 'Win32_OperatingSystem', 'Win32_LogicalDisk', 'BatteryFullChargedCapacity', 'Get-NetRoute')) {
+            foreach ($probe in @('Get-NetFirewallRule', 'powercfg', 'netsh', 'Get-CimInstance', 'MSAcpi_ThermalZoneTemperature', 'Win32_PerfRawData_PerfOS_Processor', 'Win32_OperatingSystem', 'Win32_LogicalDisk', 'BatteryFullChargedCapacity', 'Get-NetRoute')) {
                 $script.Contains($probe) | Should -BeFalse -Because "quick mode must skip $probe"
             }
-            $script | Should -Match 'MSAcpi_ThermalZoneTemperature'
             $script | Should -Match 'RebootRequired'
-            $script.Contains('vpnAdaptersUp = @(Get-NetAdapter') | Should -BeTrue
+            $script.Contains('Get-NetAdapter') | Should -BeFalse -Because 'quick mode must avoid CIM Get-NetAdapter overhead'
+            $script.Contains('vpnAdaptersUp = @([System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()') | Should -BeTrue
             $script.Contains('BatteryLifeRemaining') | Should -BeTrue
             $script.Contains("@{ name = 'bastion'; host = 'bastion.example.com'; port = 22 }") | Should -BeTrue
             $script | Should -Not -Match '__[A-Z_]+__'
@@ -306,7 +306,7 @@ InModuleScope HopRelay {
 
         It 'full mode keeps every detail reading and measures CPU without the instantaneous load reading' {
             $script = Get-HrStatusRemoteScript -VpnAdapterPattern 'Fortinet*' -Targets @($script:targetA)
-            foreach ($probe in @('Get-NetFirewallRule', 'powercfg', 'netsh', 'Win32_OperatingSystem', 'Win32_LogicalDisk', 'BatteryFullChargedCapacity', 'Get-NetRoute', 'Win32_PerfRawData_PerfOS_Processor')) {
+            foreach ($probe in @('Get-NetFirewallRule', 'powercfg', 'netsh', 'MSAcpi_ThermalZoneTemperature', 'Win32_OperatingSystem', 'Win32_LogicalDisk', 'BatteryFullChargedCapacity', 'Get-NetRoute', 'Win32_PerfRawData_PerfOS_Processor')) {
                 $script.Contains($probe) | Should -BeTrue -Because "full mode must keep $probe"
             }
             $script | Should -Not -Match 'LoadPercentage'

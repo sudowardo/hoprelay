@@ -1,6 +1,6 @@
 function Format-HrSshIdentityFile {
     param([string]$Path)
-    if ($Path -match '\s') { return '"' + ($Path -replace '"','\"') + '"' }
+    if ($Path -match '\s') { return '"' + $Path + '"' }
     return $Path
 }
 

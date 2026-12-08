@@ -4,7 +4,7 @@ function Get-HrAdministratorsAuthorizedKeysPath {
 }
 function Get-HrFileSddl {
     [CmdletBinding()] param([Parameter(Mandatory=$true)][string]$Path)
-    return (Get-Acl -LiteralPath $Path).Sddl
+    return (Get-Acl -LiteralPath $Path -ErrorAction Stop).Sddl
 }
 function Set-HrFileSddl {
     [CmdletBinding()] param(
@@ -13,7 +13,7 @@ function Set-HrFileSddl {
     )
     $acl = New-Object System.Security.AccessControl.FileSecurity
     $acl.SetSecurityDescriptorSddlForm($Sddl)
-    Set-Acl -LiteralPath $Path -AclObject $acl
+    Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
 }
 function Set-HrAdminOnlyAcl {
     [CmdletBinding()] param([Parameter(Mandatory=$true)][string]$Path)
@@ -25,12 +25,12 @@ function Set-HrAdminOnlyAcl {
 }
 function Test-HrAdminOnlyAcl {
     [CmdletBinding()] param([Parameter(Mandatory=$true)][string]$Path)
-    $acl = Get-Acl -LiteralPath $Path
+    $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
     if (-not $acl.AreAccessRulesProtected) { return $false }
     $allowedSids = @('S-1-5-32-544','S-1-5-18')
     $seen = @()
     foreach ($access in $acl.Access) {
-        if ($access.AccessControlType -ne 'Allow' -or [string]$access.FileSystemRights -ne 'FullControl' -or $access.IsInherited) { return $false }
+        if ($access.AccessControlType -ne 'Allow' -or $access.FileSystemRights -ne [System.Security.AccessControl.FileSystemRights]::FullControl -or $access.IsInherited) { return $false }
         $sid = $null
         if ($access.IdentityReference -is [Security.Principal.SecurityIdentifier]) { $sid = $access.IdentityReference.Value }
         else {
@@ -53,7 +53,7 @@ function Test-HrAuthorizedKeyContent {
     foreach ($line in @($Lines)) {
         if ([string]::IsNullOrWhiteSpace($line)) { continue }
         $parts = $line.Trim() -split '\s+', 3
-        if ($parts.Count -ge 2 -and $parts[0] -eq $needle.Type -and $parts[1] -eq $needle.Blob) { return $true }
+        if ($parts.Count -ge 2 -and $parts[0] -ceq $needle.Type -and $parts[1] -ceq $needle.Blob) { return $true }
     }
     return $false
 }
@@ -67,42 +67,68 @@ function Test-HrAuthorizedKeyStep {
 }
 function Set-HrAuthorizedKeyStep {
     [CmdletBinding()] param([Parameter(Mandatory=$true)][hashtable]$Context)
+    $trimmedKey = $Context.PublicKey.Trim()
     $path = Get-HrAdministratorsAuthorizedKeysPath
     $fileExisted = Test-Path -LiteralPath $path -PathType Leaf
-    $prior = @{ fileExisted = $fileExisted; sddl = $null; keyWasPresent = $false; publicKey = $Context.PublicKey.Trim() }
-    if ($fileExisted) { $prior.sddl = Get-HrFileSddl -Path $path }
+    $sddl = $null
+    if ($fileExisted) { $sddl = Get-HrFileSddl -Path $path }
     $lines = @()
     if ($fileExisted) { $lines = @([IO.File]::ReadAllLines($path)) }
-    $prior.keyWasPresent = Test-HrAuthorizedKeyContent -Lines $lines -PublicKey $Context.PublicKey
-    if (-not $prior.keyWasPresent) {
+    $keyWasPresent = Test-HrAuthorizedKeyContent -Lines $lines -PublicKey $trimmedKey
+    if (-not $keyWasPresent) {
         $newLines = @($lines | Where-Object { $null -ne $_ })
-        $newLines += $Context.PublicKey.Trim()
+        $newLines += $trimmedKey
         $directory = Split-Path -Parent $path
-        if (-not (Test-Path -LiteralPath $directory)) { New-Item -ItemType Directory -Path $directory -Force | Out-Null }
+        if (-not (Test-Path -LiteralPath $directory)) { New-Item -ItemType Directory -Path $directory -Force -ErrorAction Stop | Out-Null }
         Write-HrUtf8NoBomFile -Path $path -Content (($newLines -join "`r`n") + "`r`n")
     }
     Set-HrAdminOnlyAcl -Path $path
-    return $prior
+    $addedKeys = @()
+    if (-not $keyWasPresent) { $addedKeys += $trimmedKey }
+    return @{
+        fileExisted   = $fileExisted
+        sddl          = $sddl
+        keyWasPresent = $keyWasPresent
+        publicKey     = $trimmedKey
+        addedKeys     = $addedKeys
+    }
 }
 function Undo-HrAuthorizedKeyStep {
     [CmdletBinding()] param([Parameter(Mandatory=$true)][hashtable]$Prior)
     $path = Get-HrAdministratorsAuthorizedKeysPath
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return }
-    $publicKey = $Prior.publicKey
-    if ([string]::IsNullOrEmpty($publicKey)) { throw 'AuthorizedKey undo state is missing publicKey.' }
-    if ($Prior.ContainsKey('keyWasPresent') -and $Prior.keyWasPresent) {
+    $keysToRemove = @()
+    if ($Prior.ContainsKey('addedKeys') -and $null -ne $Prior.addedKeys) {
+        $keysToRemove = @($Prior.addedKeys | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+    }
+    else {
+        $publicKey = $Prior.publicKey
+        if ([string]::IsNullOrEmpty($publicKey)) { throw 'AuthorizedKey undo state is missing publicKey.' }
+        if (-not ($Prior.ContainsKey('keyWasPresent') -and $Prior.keyWasPresent)) {
+            $keysToRemove = @($publicKey)
+        }
+    }
+    if ($keysToRemove.Count -eq 0) {
         if ($Prior.fileExisted -and -not [string]::IsNullOrEmpty($Prior.sddl)) { Set-HrFileSddl -Path $path -Sddl $Prior.sddl }
         return
     }
-    $needle = Split-HrPublicKey -PublicKey $publicKey
+    $needles = @($keysToRemove | ForEach-Object { Split-HrPublicKey -PublicKey ([string]$_) })
     $remaining = @()
     foreach ($line in @([IO.File]::ReadAllLines($path))) {
         $parts = $line.Trim() -split '\s+', 3
-        $isOurs = ($parts.Count -ge 2 -and $parts[0] -eq $needle.Type -and $parts[1] -eq $needle.Blob)
+        $isOurs = $false
+        if ($parts.Count -ge 2) {
+            foreach ($needle in $needles) {
+                if ($parts[0] -ceq $needle.Type -and $parts[1] -ceq $needle.Blob) {
+                    $isOurs = $true
+                    break
+                }
+            }
+        }
         if (-not $isOurs) { $remaining += $line }
     }
     if ($remaining.Count -eq 0 -and -not $Prior.fileExisted) {
-        Remove-Item -LiteralPath $path -Force
+        Remove-Item -LiteralPath $path -Force -ErrorAction Stop
         return
     }
     $ending = ''

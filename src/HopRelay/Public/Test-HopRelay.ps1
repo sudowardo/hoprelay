@@ -1,3 +1,27 @@
+<#
+.SYNOPSIS
+Runs end-to-end connectivity diagnostics for configured HopRelay gateways and targets.
+
+.DESCRIPTION
+Validates the local client identity file, TCP reachability and SSH authentication to
+each gateway, optional VPN adapter state on the gateway, and target DNS resolution and
+TCP reachability from the gateway.
+
+.PARAMETER ConfigPath
+Path to the HopRelay client configuration JSON file. Defaults to %APPDATA%\HopRelay\config.json.
+
+.PARAMETER Gateway
+Optional gateway alias to filter diagnostics to a single configured gateway.
+
+.PARAMETER Target
+Optional target alias to filter diagnostics to a single configured target.
+
+.EXAMPLE
+Test-HopRelay
+
+.EXAMPLE
+Test-HopRelay -Gateway lab-gw -Target bastion
+#>
 function Test-HopRelay {
     [CmdletBinding()]
     param(
@@ -5,17 +29,22 @@ function Test-HopRelay {
         [string]$Gateway,
         [string]$Target
     )
+    $ErrorActionPreference = 'Stop'
+
     $gateways = Import-HrConfig -Path $ConfigPath
     if ($Gateway) {
         $selected = @($gateways | Where-Object { $_.name -eq $Gateway })
         if ($selected.Count -eq 0) { throw "Unknown gateway '$Gateway'." }
     } else { $selected = @($gateways) }
     if ($Target) {
-        $found = $false
+        $matchingGateways = @()
         foreach ($g in $selected) {
-            if (@($g.targets | Where-Object { $_.name -eq $Target }).Count -gt 0) { $found = $true }
+            if (@($g.targets | Where-Object { $_.name -eq $Target }).Count -gt 0) {
+                $matchingGateways += $g
+            }
         }
-        if (-not $found) { throw "Unknown target '$Target'." }
+        if ($matchingGateways.Count -eq 0) { throw "Unknown target '$Target'." }
+        $selected = $matchingGateways
     }
 
     $results = @()
@@ -33,6 +62,11 @@ function Test-HopRelay {
             param($TargetName,$Check,$Status,$Detail,$LikelyCause)
             New-HrCheckResult -GatewayName $gw.name -TargetName $TargetName -Check $Check -Status $Status -Detail $Detail -LikelyCause $LikelyCause
         }
+        $selectedTargets = @(
+            foreach ($t in @($gw.targets)) {
+                if (-not $Target -or $t.name -eq $Target) { $t }
+            }
+        )
         $gatewayFailed = $false
         $skipCause = $null
         $expandedIdentity = Expand-HrHomePath -Path $gw.identityFile
@@ -73,17 +107,73 @@ function Test-HopRelay {
             }
         }
 
-        if ($gw.vpnAdapterPattern) {
-            if ($gatewayFailed) {
+        if ($gatewayFailed) {
+            if ($gw.vpnAdapterPattern) {
                 $results += & $addResult $null 'VpnAdapter' 'Skipped' $null $skipCause
+            }
+            foreach ($t in $selectedTargets) {
+                $results += & $addResult $t.name 'TargetDns' 'Skipped' $null $skipCause
+                $results += & $addResult $t.name 'TargetTcp' 'Skipped' $null $skipCause
+            }
+            continue
+        }
+
+        if (-not $gw.vpnAdapterPattern -and $selectedTargets.Count -eq 0) {
+            continue
+        }
+
+        # Batch VPN and target checks into one PowerShell invocation to minimize gateway startup and SSH overhead.
+        $probeScript = New-HrRemoteProbeScript -VpnAdapterPattern $gw.vpnAdapterPattern -Targets $selectedTargets
+        $encoded = ConvertTo-HrEncodedCommand -Script $probeScript
+        $remote = & $invokeSshCheck $gw "powershell -NoProfile -NonInteractive -EncodedCommand $encoded"
+
+        $probeData = $null
+        $probeError = $null
+        if ($remote.ExitCode -ne 0) {
+            $probeError = ([string]$remote.StdErr).Trim()
+            if ([string]::IsNullOrEmpty($probeError)) { $probeError = ([string]$remote.StdOut).Trim() }
+            if ([string]::IsNullOrEmpty($probeError)) { $probeError = "Remote probe exited with code $($remote.ExitCode)." }
+        } else {
+            $rawOut = ([string]$remote.StdOut).Trim()
+            if ([string]::IsNullOrEmpty($rawOut)) {
+                $probeError = ([string]$remote.StdErr).Trim()
+                if ([string]::IsNullOrEmpty($probeError)) { $probeError = 'Remote probe returned empty output.' }
             } else {
-                $pattern = ([string]$gw.vpnAdapterPattern) -replace "'", "''"
-                $script = "try { @(Get-NetAdapter | Where-Object { `$_.InterfaceDescription -like '$pattern' -and `$_.Status -eq 'Up' }).Count } catch { [Console]::Error.WriteLine(`$_.Exception.Message); exit 1 }"
-                $encoded = ConvertTo-HrEncodedCommand -Script $script
-                $vpn = & $invokeSshCheck $gw "powershell -NoProfile -NonInteractive -EncodedCommand $encoded"
+                try {
+                    $probeData = $rawOut | ConvertFrom-Json
+                }
+                catch {
+                    $probeError = "Remote probe returned invalid JSON: $($_.Exception.Message)"
+                }
+            }
+        }
+
+        if ($null -ne $probeError) {
+            if ($gw.vpnAdapterPattern) {
+                $results += & $addResult $null 'VpnAdapter' 'Failed' $probeError 'Could not query network adapters on the gateway; inspect Detail.'
+                $skipCause = 'Skipped because gateway-level check VpnAdapter failed.'
+                foreach ($t in $selectedTargets) {
+                    $results += & $addResult $t.name 'TargetDns' 'Skipped' $null $skipCause
+                    $results += & $addResult $t.name 'TargetTcp' 'Skipped' $null $skipCause
+                }
+            } else {
+                foreach ($t in $selectedTargets) {
+                    $results += & $addResult $t.name 'TargetDns' 'Failed' $probeError 'Remote diagnostic probe failed on the gateway; inspect Detail.'
+                    $results += & $addResult $t.name 'TargetTcp' 'Skipped' $null 'Skipped because TargetDns failed for this target.'
+                }
+            }
+            continue
+        }
+
+        if ($gw.vpnAdapterPattern) {
+            $vpnError = [string]$probeData.vpnError
+            if (-not [string]::IsNullOrEmpty($vpnError)) {
+                $results += & $addResult $null 'VpnAdapter' 'Failed' $vpnError.Trim() 'Could not query network adapters on the gateway; inspect Detail.'
+                $gatewayFailed = $true
+                $skipCause = 'Skipped because gateway-level check VpnAdapter failed.'
+            } else {
                 $count = 0
-                $countParsed = $false
-                if ($vpn.ExitCode -eq 0) { $countParsed = [int]::TryParse(([string]$vpn.StdOut).Trim(), [ref]$count) }
+                $countParsed = ($null -ne $probeData.vpnCount) -and [int]::TryParse([string]$probeData.vpnCount, [ref]$count)
                 if ($countParsed -and $count -gt 0) {
                     $results += & $addResult $null 'VpnAdapter' 'Passed' "Matching adapters up: $count" $null
                 } elseif ($countParsed -and $count -eq 0) {
@@ -91,50 +181,43 @@ function Test-HopRelay {
                     $gatewayFailed = $true
                     $skipCause = 'Skipped because gateway-level check VpnAdapter failed.'
                 } else {
-                    $detail = ([string]$vpn.StdErr).Trim()
-                    if ([string]::IsNullOrEmpty($detail)) { $detail = ([string]$vpn.StdOut).Trim() }
-                    $results += & $addResult $null 'VpnAdapter' 'Failed' $detail 'Could not query network adapters on the gateway; inspect Detail.'
+                    $results += & $addResult $null 'VpnAdapter' 'Failed' 'Unexpected VPN adapter probe response.' 'Could not query network adapters on the gateway; inspect Detail.'
                     $gatewayFailed = $true
                     $skipCause = 'Skipped because gateway-level check VpnAdapter failed.'
                 }
             }
         }
 
-        foreach ($t in @($gw.targets)) {
-            if ($Target -and $t.name -ne $Target) { continue }
+        $targetMap = @{}
+        foreach ($entry in @($probeData.targets)) {
+            if ($null -ne $entry -and -not [string]::IsNullOrEmpty([string]$entry.name)) {
+                $targetMap[[string]$entry.name] = $entry
+            }
+        }
+
+        foreach ($t in $selectedTargets) {
             if ($gatewayFailed) {
                 $results += & $addResult $t.name 'TargetDns' 'Skipped' $null $skipCause
                 $results += & $addResult $t.name 'TargetTcp' 'Skipped' $null $skipCause
                 continue
             }
-            $targetDnsFailed = $false
-            $ip = $null
-            if ([System.Net.IPAddress]::TryParse([string]$t.host, [ref]$ip)) {
-                $results += & $addResult $t.name 'TargetDns' 'Passed' 'IP literal' $null
-            } else {
-                $safeHost = ([string]$t.host) -replace "'", "''"
-                $script = "try { ([System.Net.Dns]::GetHostAddresses('$safeHost') | ForEach-Object { `$_.IPAddressToString }) -join ' ' } catch { [Console]::Error.WriteLine(`$_.Exception.Message); exit 1 }"
-                $encoded = ConvertTo-HrEncodedCommand -Script $script
-                $dns = & $invokeSshCheck $gw "powershell -NoProfile -NonInteractive -EncodedCommand $encoded"
-                if ($dns.ExitCode -eq 0) {
-                    $results += & $addResult $t.name 'TargetDns' 'Passed' ([string]$dns.StdOut).Trim() $null
-                } else {
-                    $results += & $addResult $t.name 'TargetDns' 'Failed' ([string]$dns.StdErr).Trim() 'Name does not resolve from the gateway: use the FQDN or the IP, or check the VPN DNS.'
-                    $targetDnsFailed = $true
-                }
-            }
-            if ($targetDnsFailed) {
+            $entry = $targetMap[$t.name]
+            if ($null -eq $entry) {
+                $results += & $addResult $t.name 'TargetDns' 'Failed' 'Target result missing from remote probe output.' 'Remote diagnostic probe returned incomplete output; inspect Detail.'
                 $results += & $addResult $t.name 'TargetTcp' 'Skipped' $null 'Skipped because TargetDns failed for this target.'
                 continue
             }
-            $safeHost = ([string]$t.host) -replace "'", "''"
-            $script = "`$c = New-Object System.Net.Sockets.TcpClient; try { `$a = `$c.BeginConnect('$safeHost', $($t.port), `$null, `$null); if (-not `$a.AsyncWaitHandle.WaitOne(3000, `$false)) { [Console]::Error.WriteLine('timeout after 3 s'); exit 2 }; `$c.EndConnect(`$a); Write-Output 'connected'; exit 0 } catch { [Console]::Error.WriteLine(`$_.Exception.Message); exit 1 } finally { `$c.Close() }"
-            $encoded = ConvertTo-HrEncodedCommand -Script $script
-            $tcp = & $invokeSshCheck $gw "powershell -NoProfile -NonInteractive -EncodedCommand $encoded"
-            if ($tcp.ExitCode -eq 0) {
+            if ($entry.dnsPassed -eq $true) {
+                $results += & $addResult $t.name 'TargetDns' 'Passed' ([string]$entry.dnsDetail).Trim() $null
+            } else {
+                $results += & $addResult $t.name 'TargetDns' 'Failed' ([string]$entry.dnsDetail).Trim() 'Name does not resolve from the gateway: use the FQDN or the IP, or check the VPN DNS.'
+                $results += & $addResult $t.name 'TargetTcp' 'Skipped' $null 'Skipped because TargetDns failed for this target.'
+                continue
+            }
+            if ($entry.tcpPassed -eq $true) {
                 $results += & $addResult $t.name 'TargetTcp' 'Passed' "$($t.host):$($t.port)" $null
             } else {
-                $results += & $addResult $t.name 'TargetTcp' 'Failed' ([string]$tcp.StdErr).Trim() 'Target is down or the port is filtered by the VPN policy.'
+                $results += & $addResult $t.name 'TargetTcp' 'Failed' ([string]$entry.tcpDetail).Trim() 'Target is down or the port is filtered by the VPN policy.'
             }
         }
     }

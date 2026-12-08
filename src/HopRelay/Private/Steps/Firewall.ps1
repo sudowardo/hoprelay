@@ -4,11 +4,11 @@ function Get-HrFirewallRule {
 }
 function Get-HrFirewallRulePortFilter {
     [CmdletBinding()] param([Parameter(Mandatory=$true)][psobject]$Rule)
-    return $Rule | Get-NetFirewallPortFilter
+    return $Rule | Get-NetFirewallPortFilter -ErrorAction Stop
 }
 function Get-HrFirewallRuleAddressFilter {
     [CmdletBinding()] param([Parameter(Mandatory=$true)][psobject]$Rule)
-    return $Rule | Get-NetFirewallAddressFilter
+    return $Rule | Get-NetFirewallAddressFilter -ErrorAction Stop
 }
 function New-HrFirewallRule {
     [CmdletBinding()] param(
@@ -16,25 +16,27 @@ function New-HrFirewallRule {
         [Parameter(Mandatory=$true)][int]$LocalPort,
         [Parameter(Mandatory=$true)][string]$RemoteAddress
     )
-    New-NetFirewallRule -Name $Name -DisplayName $Name -Direction Inbound -Protocol TCP -LocalPort $LocalPort -RemoteAddress $RemoteAddress -Action Allow -Profile Any -Enabled True | Out-Null
+    New-NetFirewallRule -Name $Name -DisplayName $Name -Direction Inbound -Protocol TCP -LocalPort $LocalPort -RemoteAddress $RemoteAddress -Action Allow -Profile Any -Enabled True -ErrorAction Stop | Out-Null
 }
 function Remove-HrFirewallRule {
     [CmdletBinding()] param([Parameter(Mandatory=$true)][string]$Name)
-    Remove-NetFirewallRule -Name $Name
+    Remove-NetFirewallRule -Name $Name -ErrorAction Stop
 }
 function Disable-HrFirewallRule {
     [CmdletBinding()] param([Parameter(Mandatory=$true)][string]$Name)
-    Disable-NetFirewallRule -Name $Name
+    Disable-NetFirewallRule -Name $Name -ErrorAction Stop
 }
 function Enable-HrFirewallRule {
     [CmdletBinding()] param([Parameter(Mandatory=$true)][string]$Name)
-    Enable-NetFirewallRule -Name $Name
+    Enable-NetFirewallRule -Name $Name -ErrorAction Stop
 }
 function Test-HrFirewallStep {
     [CmdletBinding()] param([Parameter(Mandatory=$true)][hashtable]$Context)
     $rule = Get-HrFirewallRule -Name 'HopRelay-SSH-In'
     if ($null -eq $rule -or [string]$rule.Enabled -ne 'True') { return $false }
+    if ([string]$rule.Direction -ne 'Inbound' -or [string]$rule.Action -ne 'Allow' -or [string]$rule.Profile -ne 'Any') { return $false }
     $portFilter = Get-HrFirewallRulePortFilter -Rule $rule
+    if ([string]$portFilter.Protocol -ne 'TCP') { return $false }
     $addressFilter = Get-HrFirewallRuleAddressFilter -Rule $rule
     $localPorts = @($portFilter.LocalPort)
     $remoteAddresses = @($addressFilter.RemoteAddress)
@@ -58,8 +60,15 @@ function Set-HrFirewallStep {
 }
 function Undo-HrFirewallStep {
     [CmdletBinding()] param([Parameter(Mandatory=$true)][hashtable]$Prior)
-    Remove-HrFirewallRule -Name 'HopRelay-SSH-In'
+    if ($null -ne (Get-HrFirewallRule -Name 'HopRelay-SSH-In')) {
+        Remove-HrFirewallRule -Name 'HopRelay-SSH-In'
+    }
     if ($Prior.ContainsKey('builtInWasEnabled') -and $Prior.builtInWasEnabled) {
-        Enable-HrFirewallRule -Name 'OpenSSH-Server-In-TCP'
+        if ($null -ne (Get-HrFirewallRule -Name 'OpenSSH-Server-In-TCP')) {
+            Enable-HrFirewallRule -Name 'OpenSSH-Server-In-TCP'
+        }
+        else {
+            Write-Warning "Built-in firewall rule 'OpenSSH-Server-In-TCP' was not found; skipped re-enabling it."
+        }
     }
 }

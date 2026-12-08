@@ -47,7 +47,7 @@ InModuleScope HopRelay {
             if (-not $finished) { $process.Kill() }
             $finished | Should -BeTrue -Because 'the stub must stop at the terminator instead of waiting for end-of-input'
             $process.ExitCode | Should -Be 0
-            $output = [IO.File]::ReadAllText($stdoutFile)
+            $output = [IO.File]::ReadAllText($stdoutFile, [Console]::OutputEncoding)
             $output.Trim() | Should -BeExactly "caf$([char]0xE9)-5"
             $output | Should -Not -Match 'GARBAGE-AFTER-TERMINATOR'
         }
@@ -66,7 +66,7 @@ InModuleScope HopRelay {
             $finished = $process.WaitForExit(15000)
             if (-not $finished) { $process.Kill() }
             $finished | Should -BeTrue
-            [IO.File]::ReadAllText($stdoutFile).Trim() | Should -BeExactly "caf$([char]0xE9)"
+            [IO.File]::ReadAllText($stdoutFile, [Console]::OutputEncoding).Trim() | Should -BeExactly "caf$([char]0xE9)"
         }
     }
 }
