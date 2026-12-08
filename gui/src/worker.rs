@@ -5,6 +5,7 @@ use crate::model::{BundleResult, Config, Gateway, GatewayStatus, ResetItem};
 use crate::paths::AppPaths;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
+use std::sync::Arc;
 
 #[allow(dead_code)]
 pub enum Command {
@@ -49,6 +50,7 @@ pub struct HostKeyInfo {
     pub fingerprint: String,
 }
 
+#[allow(dead_code)]
 pub enum Event {
     ConfigLoaded(Result<LoadedConfig, String>),
     ConfigSaved(Result<Vec<String>, String>),
@@ -71,7 +73,7 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn spawn(paths: AppPaths, psd1_path: PathBuf, ctx: egui::Context) -> Self {
+    pub fn spawn(paths: AppPaths, psd1_path: PathBuf, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (command_tx, command_rx) = std::sync::mpsc::channel::<Command>();
         let (event_tx, event_rx) = std::sync::mpsc::channel::<Event>();
         std::thread::spawn(move || {
@@ -81,7 +83,7 @@ impl Worker {
                 if event_tx.send(event).is_err() {
                     break;
                 }
-                ctx.request_repaint();
+                wake();
             }
         });
         Self {

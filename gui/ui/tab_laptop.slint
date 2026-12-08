@@ -1,0 +1,296 @@
+import { Theme } from "theme.slint";
+import { IconGlyph, HopButton, AttentionLine, DottedBar, HopScrollArea } from "components.slint";
+
+export struct GaugeData {
+    icon: string,
+    label: string,
+    detail: string,
+    value-text: string,
+    fraction: float,
+    tone-color: color,
+    available: bool,
+}
+
+export struct SubjectBlockData {
+    icon: string,
+    icon-color: color,
+    label: string,
+    state-text: string,
+    state-secondary: string,
+    attention-text: string,
+    attention-color: color,
+    fact1: string,
+    fact2: string,
+    fact3: string,
+}
+
+component GaugeCard inherits VerticalLayout {
+    in property <GaugeData> data;
+
+    spacing: 8px;
+
+    HorizontalLayout {
+        spacing: 5px;
+
+        IconGlyph {
+            glyph: root.data.icon;
+            size: 14px;
+            icon-color: Theme.mid;
+        }
+
+        Text {
+            text: root.data.label;
+            font-family: Theme.font-sans;
+            font-size: 12.5px;
+            color: Theme.mid;
+            vertical-alignment: center;
+        }
+
+        Rectangle { horizontal-stretch: 1; background: transparent; }
+
+        if root.data.detail != "" : Text {
+            text: root.data.detail;
+            font-family: Theme.font-sans;
+            font-size: 11.5px;
+            color: Theme.dim;
+            vertical-alignment: center;
+        }
+    }
+
+    Text {
+        text: root.data.value-text;
+        font-family: Theme.font-sans;
+        font-size: 30px;
+        font-weight: 400;
+        color: root.data.available ? Theme.fg : Theme.dim;
+    }
+
+    DottedBar {
+        fraction: root.data.available ? root.data.fraction : 0.0;
+        fill-color: root.data.tone-color;
+    }
+}
+
+component SubjectBlock inherits VerticalLayout {
+    in property <SubjectBlockData> data;
+
+    alignment: start;
+    spacing: 6px;
+
+    HorizontalLayout {
+        spacing: 7px;
+        alignment: start;
+
+        IconGlyph {
+            glyph: root.data.icon;
+            size: 15px;
+            icon-color: root.data.icon-color;
+        }
+
+        Text {
+            text: root.data.label;
+            font-family: Theme.font-sans;
+            font-size: 13px;
+            color: Theme.mid;
+            vertical-alignment: center;
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 6px;
+        alignment: start;
+
+        Text {
+            text: root.data.state-text;
+            font-family: Theme.font-sans;
+            font-size: 20px;
+            font-weight: 400;
+            color: Theme.fg;
+            vertical-alignment: center;
+        }
+
+        if root.data.state-secondary != "" : Text {
+            text: "·";
+            font-family: Theme.font-sans;
+            font-size: 20px;
+            color: Theme.dim;
+            vertical-alignment: center;
+        }
+
+        if root.data.state-secondary != "" : Text {
+            text: root.data.state-secondary;
+            font-family: Theme.font-sans;
+            font-size: 20px;
+            font-weight: 400;
+            color: Theme.fg;
+            vertical-alignment: center;
+        }
+    }
+
+    if root.data.attention-text != "" : AttentionLine {
+        text: root.data.attention-text;
+        accent: root.data.attention-color;
+    }
+
+    if root.data.fact1 != "" : Text {
+        text: root.data.fact1;
+        font-family: Theme.font-sans;
+        font-size: 12.5px;
+        color: Theme.mid;
+    }
+
+    if root.data.fact2 != "" : Text {
+        text: root.data.fact2;
+        font-family: Theme.font-sans;
+        font-size: 12.5px;
+        color: Theme.mid;
+    }
+
+    if root.data.fact3 != "" : Text {
+        text: root.data.fact3;
+        font-family: Theme.font-sans;
+        font-size: 12.5px;
+        color: Theme.mid;
+    }
+}
+
+export component LaptopTab inherits HopScrollArea {
+    in property <string> computer-label;
+    in property <string> headline-title;
+    in property <string> headline-dim;
+    in property <bool> online: false;
+    in property <bool> shutdown-confirm: false;
+    in property <string> shutdown-confirm-label: "Shut down";
+    in property <bool> busy: false;
+
+    in property <GaugeData> gauge-temp;
+    in property <GaugeData> gauge-cpu;
+    in property <GaugeData> gauge-mem;
+    in property <GaugeData> gauge-disk;
+
+    in property <SubjectBlockData> block-power;
+    in property <SubjectBlockData> block-windows;
+    in property <SubjectBlockData> block-network;
+    in property <SubjectBlockData> block-hoprelay;
+
+    callback request-shutdown();
+    callback confirm-shutdown();
+    callback cancel-shutdown();
+
+    VerticalLayout {
+        padding-left: 24px;
+        padding-right: 24px;
+        padding-top: 10px;
+        padding-bottom: 16px;
+        spacing: 20px;
+
+        // Header + Shut down action
+        VerticalLayout {
+            spacing: 4px;
+
+            Text {
+                text: root.computer-label;
+                font-family: Theme.font-sans;
+                font-size: 13px;
+                color: Theme.mid;
+            }
+
+            HorizontalLayout {
+                spacing: 14px;
+
+                Text {
+                    text: root.headline-title;
+                    font-family: Theme.font-sans;
+                    font-size: 42px;
+                    font-weight: 400;
+                    letter-spacing: -1px;
+                    color: Theme.fg;
+                    vertical-alignment: bottom;
+                }
+
+                if root.headline-dim != "" : VerticalLayout {
+                    alignment: end;
+                    padding-bottom: 8px;
+                    Text {
+                        text: root.headline-dim;
+                        font-family: Theme.font-sans;
+                        font-size: 13px;
+                        color: Theme.dim;
+                    }
+                }
+
+                Rectangle { horizontal-stretch: 1; background: transparent; }
+
+                if root.online && !root.shutdown-confirm : VerticalLayout {
+                    alignment: center;
+                    HopButton {
+                        label: "Shut down";
+                        icon: Theme.icon-power;
+                        accent: Theme.mid;
+                        enabled: !root.busy;
+                        clicked => { root.request-shutdown(); }
+                    }
+                }
+
+                if root.online && root.shutdown-confirm : VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        HopButton {
+                            label: root.shutdown-confirm-label;
+                            icon: Theme.icon-power;
+                            accent: Theme.pink;
+                            enabled: !root.busy;
+                            clicked => { root.confirm-shutdown(); }
+                        }
+                        HopButton {
+                            label: "Cancel";
+                            accent: Theme.mid;
+                            enabled: !root.busy;
+                            clicked => { root.cancel-shutdown(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        if !root.online : Text {
+            text: "Readings appear when it is back.";
+            font-family: Theme.font-sans;
+            font-size: 13px;
+            color: Theme.mid;
+        }
+
+        // 4-gauge strip
+        if root.online : HorizontalLayout {
+            spacing: 22px;
+
+            GaugeCard { horizontal-stretch: 1; data: root.gauge-temp; }
+            GaugeCard { horizontal-stretch: 1; data: root.gauge-cpu; }
+            GaugeCard { horizontal-stretch: 1; data: root.gauge-mem; }
+            GaugeCard { horizontal-stretch: 1; data: root.gauge-disk; }
+        }
+
+        if root.online : Rectangle {
+            height: 1px;
+            background: Theme.line;
+        }
+
+        // 2x2 subject blocks
+        if root.online : VerticalLayout {
+            spacing: 24px;
+
+            HorizontalLayout {
+                spacing: 28px;
+                SubjectBlock { horizontal-stretch: 1; data: root.block-power; }
+                SubjectBlock { horizontal-stretch: 1; data: root.block-windows; }
+            }
+
+            HorizontalLayout {
+                spacing: 28px;
+                SubjectBlock { horizontal-stretch: 1; data: root.block-network; }
+                SubjectBlock { horizontal-stretch: 1; data: root.block-hoprelay; }
+            }
+        }
+    }
+}

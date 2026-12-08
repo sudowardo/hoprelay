@@ -1,0 +1,463 @@
+import { Theme } from "theme.slint";
+
+export component IconGlyph inherits Text {
+    in property <string> glyph;
+    in property <length> size: 16px;
+    in property <color> icon-color: Theme.fg;
+
+    text: root.glyph;
+    font-family: Theme.font-icon;
+    font-size: root.size;
+    color: root.icon-color;
+    vertical-alignment: center;
+    horizontal-alignment: center;
+}
+
+export component Keycap inherits Rectangle {
+    in property <string> label;
+
+    border-width: 1px;
+    border-color: Theme.off;
+    border-radius: 4px;
+    background: transparent;
+    height: 18px;
+    min-width: 18px;
+
+    HorizontalLayout {
+        padding-left: 5px;
+        padding-right: 5px;
+        alignment: center;
+
+        Text {
+            text: root.label;
+            font-family: Theme.font-mono;
+            font-size: 10.5px;
+            color: Theme.mid;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+export component FooterHint inherits Rectangle {
+    in property <string> key;
+    in property <string> label;
+    callback clicked();
+
+    background: transparent;
+    height: 22px;
+
+    HorizontalLayout {
+        spacing: 7px;
+        alignment: start;
+
+        VerticalLayout {
+            alignment: center;
+            Keycap {
+                label: root.key;
+            }
+        }
+
+        Text {
+            text: root.label;
+            font-family: Theme.font-sans;
+            font-size: 13px;
+            color: touch.has-hover ? Theme.mid : Theme.dim;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component TabButton inherits Rectangle {
+    in property <string> label;
+    in property <string> shortcut;
+    in property <bool> active;
+    callback clicked();
+
+    background: root.active ? Theme.sel : transparent;
+    border-radius: 6px;
+    height: 28px;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+        alignment: center;
+
+        Text {
+            text: root.label;
+            font-family: Theme.font-sans;
+            font-size: 13px;
+            font-weight: root.active ? 500 : 400;
+            color: root.active ? Theme.fg : (touch.has-hover ? Theme.fg : Theme.mid);
+            vertical-alignment: center;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Keycap {
+                label: root.shortcut;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component HopSwitch inherits Rectangle {
+    in property <bool> on;
+    in property <bool> enabled: true;
+    in property <color> active-color: Theme.blue;
+    callback toggled();
+
+    width: 26px;
+    height: 14px;
+    border-radius: 7px;
+    background: root.on ? root.active-color : Theme.switch-off;
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    knob := Rectangle {
+        width: 10px;
+        height: 10px;
+        border-radius: 5px;
+        y: 2px;
+        x: root.on ? 14px : 2px;
+        background: root.on ? Theme.bg : Theme.switch-knob-off;
+
+        animate x { duration: 120ms; easing: ease-out; }
+    }
+
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.toggled(); }
+    }
+}
+
+export component HopButton inherits Rectangle {
+    in property <string> label;
+    in property <string> icon: "";
+    in property <color> accent: Theme.mid;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 28px;
+    border-radius: 7px;
+    border-width: 1px;
+    border-color: (root.enabled && root.accent == Theme.pink) ? Theme.pink : Theme.off;
+    background: (touch.has-hover && root.enabled) ? Theme.sel : transparent;
+
+    HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 11px;
+        spacing: 6px;
+        alignment: center;
+
+        if root.icon != "" : IconGlyph {
+            glyph: root.icon;
+            size: 14px;
+            icon-color: root.enabled ? root.accent : Theme.dim;
+        }
+
+        Text {
+            text: root.label;
+            font-family: Theme.font-sans;
+            font-size: 13px;
+            font-weight: 500;
+            color: root.enabled ? root.accent : Theme.dim;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component AttentionLine inherits HorizontalLayout {
+    in property <string> text;
+    in property <color> accent: Theme.yellow;
+
+    spacing: 7px;
+    height: 19px;
+    alignment: start;
+
+    IconGlyph {
+        glyph: Theme.icon-alert;
+        size: 13px;
+        icon-color: root.accent;
+    }
+
+    Text {
+        text: root.text;
+        font-family: Theme.font-sans;
+        font-size: 12.5px;
+        font-weight: 500;
+        color: root.accent;
+        vertical-alignment: center;
+    }
+}
+
+export component DottedBar inherits Rectangle {
+    in property <float> fraction: 0.0;
+    in property <color> fill-color: Theme.green;
+
+    height: 2px;
+    background: transparent;
+    clip: true;
+
+    for i in 55 : Rectangle {
+        x: i * 4px;
+        y: 0px;
+        width: 2px;
+        height: 2px;
+        background: Theme.bar-track;
+    }
+
+    fill-clip := Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width * max(0.0, min(1.0, root.fraction));
+        height: 2px;
+        background: transparent;
+        clip: true;
+
+        animate width { duration: 600ms; easing: ease-out; }
+
+        for i in 55 : Rectangle {
+            x: i * 4px;
+            y: 0px;
+            width: 2px;
+            height: 2px;
+            background: root.fill-color;
+        }
+    }
+}
+
+export component DottedVLine inherits Rectangle {
+    in property <color> line-color: Theme.off;
+    in property <bool> animated: false;
+    in property <float> phase: 0.0;
+
+    width: 2px;
+    background: transparent;
+    clip: true;
+
+    for i in 80 : Rectangle {
+        x: 0px;
+        y: (i - 1) * 8px + (root.animated ? root.phase * 8px : 0px);
+        width: 2px;
+        height: 2px;
+        background: root.line-color;
+    }
+}
+
+export component DottedHLine inherits Rectangle {
+    in property <color> line-color: Theme.off;
+    in property <bool> animated: false;
+    in property <float> phase: 0.0;
+
+    height: 2px;
+    background: transparent;
+    clip: true;
+
+    for i in 12 : Rectangle {
+        x: (i - 1) * 6px + (root.animated ? root.phase * 6px : 0px);
+        y: 0px;
+        width: 2px;
+        height: 2px;
+        background: root.line-color;
+    }
+}
+
+export component HopInput inherits VerticalLayout {
+    in property <string> label;
+    in-out property <string> value;
+    in property <string> error: "";
+    in property <string> placeholder: "";
+    in property <bool> mono: false;
+    callback edited(string);
+
+    min-width: 0px;
+    spacing: 4px;
+
+    Text {
+        text: root.label;
+        font-family: Theme.font-sans;
+        font-size: 12px;
+        color: Theme.mid;
+    }
+
+    Rectangle {
+        height: 30px;
+        min-width: 0px;
+        border-radius: 7px;
+        border-width: 1px;
+        border-color: input.has-focus ? Theme.fg : (root.error != "" ? Theme.pink : Theme.off);
+        background: Theme.sel;
+        clip: true;
+
+        HorizontalLayout {
+            padding-left: 9px;
+            padding-right: 9px;
+
+            input := TextInput {
+                min-width: 0px;
+                horizontal-stretch: 1;
+                text <=> root.value;
+                font-family: root.mono ? Theme.font-mono : Theme.font-sans;
+                font-size: 13px;
+                color: Theme.fg;
+                selection-background-color: Theme.blue;
+                selection-foreground-color: Theme.bg;
+                vertical-alignment: center;
+                single-line: true;
+                edited => { root.edited(self.text); }
+            }
+        }
+
+        if root.value == "" && root.placeholder != "" : Text {
+            x: 9px;
+            y: 0px;
+            height: parent.height;
+            text: root.placeholder;
+            font-family: root.mono ? Theme.font-mono : Theme.font-sans;
+            font-size: 13px;
+            color: Theme.dim;
+            vertical-alignment: center;
+        }
+    }
+
+    if root.error != "" : Text {
+        text: root.error;
+        font-family: Theme.font-sans;
+        font-size: 12px;
+        color: Theme.pink;
+    }
+}
+
+export component HopCheckbox inherits Rectangle {
+    in-out property <bool> checked;
+    in property <string> label;
+    callback toggled();
+
+    height: 22px;
+    background: transparent;
+
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 15px;
+                height: 15px;
+                border-radius: 4px;
+                border-width: 1px;
+                border-color: root.checked ? Theme.blue : Theme.off;
+                background: root.checked ? Theme.blue : Theme.sel;
+
+                if root.checked : IconGlyph {
+                    glyph: Theme.icon-check;
+                    size: 11px;
+                    icon-color: Theme.bg;
+                }
+            }
+        }
+
+        Text {
+            text: root.label;
+            font-family: Theme.font-sans;
+            font-size: 13px;
+            color: Theme.mid;
+            vertical-alignment: center;
+        }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled();
+        }
+    }
+}
+
+export component HopScrollArea inherits Rectangle {
+    background: transparent;
+    clip: true;
+
+    flick := Flickable {
+        width: parent.width;
+        height: parent.height;
+        content-width: parent.width;
+        content-height: max(parent.height, inner.preferred-height);
+
+        inner := VerticalLayout {
+            width: parent.width;
+            alignment: start;
+            @children
+        }
+    }
+
+    if flick.content-height > root.height : Rectangle {
+        x: parent.width - 8px;
+        y: 4px;
+        width: 4px;
+        height: max(1px, parent.height - 8px);
+        background: transparent;
+
+        property <length> track-h: self.height;
+        property <length> max-scroll: max(1px, flick.content-height - root.height);
+        property <length> thumb-h: max(28px, self.track-h * (root.height / flick.content-height));
+        property <float> scroll-ratio: clamp(-flick.content-y / self.max-scroll, 0.0, 1.0);
+
+        Rectangle {
+            x: 0px;
+            y: parent.scroll-ratio * (parent.track-h - parent.thumb-h);
+            width: 4px;
+            height: parent.thumb-h;
+            border-radius: 2px;
+            background: sb-touch.pressed ? Theme.mid : (sb-touch.has-hover ? Theme.dim : Theme.off);
+        }
+
+        sb-touch := TouchArea {
+            x: -6px;
+            y: 0px;
+            width: 14px;
+            height: parent.height;
+            mouse-cursor: pointer;
+
+            property <length> drag-start-y;
+            property <length> drag-start-vp;
+
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                    self.drag-start-y = self.mouse-y;
+                    self.drag-start-vp = flick.content-y;
+                }
+            }
+
+            moved => {
+                if (self.pressed) {
+                    flick.content-y = clamp(
+                        self.drag-start-vp - ((self.mouse-y - self.drag-start-y) / max(1px, parent.track-h - parent.thumb-h)) * parent.max-scroll,
+                        -parent.max-scroll,
+                        0px
+                    );
+                }
+            }
+        }
+    }
+}

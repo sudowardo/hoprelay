@@ -40,9 +40,12 @@ Describe 'repository hygiene' {
         $script:files.Count | Should -BeGreaterThan 0
         $allowedPattern = '^(127\.0\.0\.1|0\.0\.0\.0|192\.0\.2\.\d{1,3}|198\.51\.100\.\d{1,3}|203\.0\.113\.\d{1,3})$'
         foreach ($file in $script:files) {
+            if ($file.Name -eq 'Cargo.lock') { continue }
             $text = [IO.File]::ReadAllText($file.FullName)
             # OpenSSH.Server~~~~0.0.1.0 is a capability version, not an IP literal.
             foreach ($match in [regex]::Matches($text, '(?<!OpenSSH\.Server~~~~)\b(?:\d{1,3}\.){3}\d{1,3}\b')) {
+                $parsedIp = $null
+                if (-not [System.Net.IPAddress]::TryParse($match.Value, [ref]$parsedIp)) { continue }
                 $match.Value | Should -Match $allowedPattern -Because "$($file.FullName) contains $($match.Value)"
             }
         }

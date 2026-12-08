@@ -1,14 +1,12 @@
 #![cfg(windows)]
 
+use crate::MainWindow;
+use slint::{ComponentHandle, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
-};
 
 pub struct Tray {
     _icon: tray_icon::TrayIcon,
@@ -17,9 +15,7 @@ pub struct Tray {
 }
 
 impl Tray {
-    pub fn new(hwnd: HWND, ctx: egui::Context) -> Option<Self> {
-        // Captured as isize so the Send + Sync event handlers can hold it.
-        let hwnd = hwnd as isize;
+    pub fn new(window_weak: Weak<MainWindow>) -> Option<Self> {
         let quit = Arc::new(AtomicBool::new(false));
         let hidden = Arc::new(AtomicBool::new(false));
         let icon = tray_icon::Icon::from_rgba(build_icon_rgba(), 32, 32).ok()?;
@@ -37,10 +33,8 @@ impl Tray {
             .build()
             .ok()?;
 
-        let click_ctx = ctx.clone();
+        let click_weak = window_weak.clone();
         let click_hidden = Arc::clone(&hidden);
-        // The handler runs outside the egui frame loop on purpose: a hidden
-        // window may stop getting frames, so the click must wake the loop.
         TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
@@ -49,24 +43,20 @@ impl Tray {
             } = event
             {
                 click_hidden.store(false, Ordering::SeqCst);
-                show_window(hwnd);
-                click_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                click_ctx.request_repaint();
+                let _ = click_weak.upgrade_in_event_loop(|win| {
+                    let _ = win.show();
+                });
             }
         }));
 
-        let menu_ctx = ctx.clone();
         let menu_quit = Arc::clone(&quit);
         let menu_hidden = Arc::clone(&hidden);
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
             if event.id == quit_id {
                 menu_quit.store(true, Ordering::SeqCst);
                 menu_hidden.store(false, Ordering::SeqCst);
-                show_window(hwnd);
-                menu_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                menu_ctx.request_repaint();
-                // Last resort: if the hidden window never processes the close,
-                // exit anyway; the Job Object then kills the ssh tunnels.
+                let _ = slint::quit_event_loop();
+                // Last resort if the hidden window does not exit cleanly; Job Object kills ssh tunnels.
                 std::thread::spawn(|| {
                     std::thread::sleep(Duration::from_secs(3));
                     std::process::exit(0);
@@ -91,15 +81,6 @@ impl Tray {
 
     pub fn quit_requested(&self) -> bool {
         self.quit.load(Ordering::SeqCst)
-    }
-}
-
-fn show_window(hwnd: isize) {
-    let hwnd = hwnd as HWND;
-    unsafe {
-        ShowWindow(hwnd, SW_SHOW);
-        ShowWindow(hwnd, SW_RESTORE);
-        SetForegroundWindow(hwnd);
     }
 }
 

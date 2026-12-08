@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+slint::include_modules!();
+
 mod app;
 mod bridge;
 mod browser;
@@ -12,73 +14,133 @@ mod module_files;
 mod net;
 mod paths;
 mod tab_setup;
-mod theme;
 mod tray;
 mod tunnels;
 mod view_model;
-mod widgets;
 mod worker;
 
-use app::HopRelayApp;
 use paths::AppPaths;
+use slint::ComponentHandle;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
 
-fn main() -> eframe::Result<()> {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([760.0, 560.0])
-            .with_min_inner_size([640.0, 480.0])
-            .with_resizable(true),
-        ..Default::default()
+fn main() -> Result<(), slint::PlatformError> {
+    let ui = MainWindow::new()?;
+    let paths = AppPaths::from_env();
+
+    let (worker, poll_worker) = if demo::DemoState::from_env().is_some() {
+        (None, None)
+    } else {
+        let psd1 =
+            module_files::prepare_module(&paths.module_dir).map_err(slint::PlatformError::Other)?;
+        let wake_action: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {
+            let _ = slint::invoke_from_event_loop(|| {});
+        });
+        let wake_poll: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {
+            let _ = slint::invoke_from_event_loop(|| {});
+        });
+        (
+            Some(worker::Worker::spawn(
+                paths.clone(),
+                psd1.clone(),
+                wake_action,
+            )),
+            Some(worker::Worker::spawn(paths.clone(), psd1, wake_poll)),
+        )
     };
-    eframe::run_native(
-        "HopRelay",
-        options,
-        Box::new(|creation_context| {
-            theme::install(&creation_context.egui_ctx);
-            let paths = AppPaths::from_env();
-            let (worker, poll_worker) = if demo::DemoState::from_env().is_some() {
-                (None, None)
+
+    let state = Rc::new(RefCell::new(app::AppState::new(paths, worker, poll_worker)));
+
+    #[cfg(windows)]
+    {
+        let tray_enabled =
+            demo::DemoState::from_env().is_none() || std::env::var("HOPRELAY_DEMO_TRAY").is_ok();
+        if tray_enabled {
+            if let Some(tray) = tray::Tray::new(ui.as_weak()) {
+                state.borrow_mut().attach_tray(tray);
+            }
+        }
+    }
+
+    app::wire_callbacks(&ui, &state);
+    state.borrow().sync_ui(&ui);
+
+    // Hide to tray on window close unless quit was requested or screenshot mode is active.
+    {
+        let state_close = Rc::clone(&state);
+        ui.window().on_close_requested(move || {
+            let s = state_close.borrow();
+            if s.should_hide_on_close() {
+                s.mark_tray_hidden();
             } else {
-                let psd1 = module_files::prepare_module(&paths.module_dir)
-                    .map_err(std::io::Error::other)?;
-                (
-                    Some(worker::Worker::spawn(
-                        paths.clone(),
-                        psd1.clone(),
-                        creation_context.egui_ctx.clone(),
-                    )),
-                    Some(worker::Worker::spawn(
-                        paths.clone(),
-                        psd1,
-                        creation_context.egui_ctx.clone(),
-                    )),
-                )
-            };
-            let mut app = HopRelayApp::new(paths, worker, poll_worker);
-            #[cfg(windows)]
-            {
-                let tray_enabled = demo::DemoState::from_env().is_none()
-                    || std::env::var("HOPRELAY_DEMO_TRAY").is_ok();
-                if tray_enabled {
-                    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-                    let hwnd =
-                        creation_context.window_handle().ok().and_then(|handle| {
-                            match handle.as_raw() {
-                                RawWindowHandle::Win32(win32) => {
-                                    Some(win32.hwnd.get() as windows_sys::Win32::Foundation::HWND)
-                                }
-                                _ => None,
-                            }
-                        });
-                    if let Some(hwnd) = hwnd {
-                        if let Some(tray) = tray::Tray::new(hwnd, creation_context.egui_ctx.clone())
-                        {
-                            app.attach_tray(tray);
-                        }
+                let _ = slint::quit_event_loop();
+            }
+            slint::CloseRequestResponse::HideWindow
+        });
+    }
+
+    // Periodic timer for worker events, tunnel polling, freshness text, and scheduled gateway polls.
+    let tick_timer = slint::Timer::default();
+    {
+        let state_tick = Rc::clone(&state);
+        let ui_weak = ui.as_weak();
+        tick_timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(200),
+            move || {
+                if let Some(win) = ui_weak.upgrade() {
+                    let mut s = state_tick.borrow_mut();
+                    s.tick();
+                    s.sync_ui(&win);
+                }
+            },
+        );
+    }
+
+    // Animation timer: only updates anim_phase while visible and a rail link is alive.
+    let anim_timer = slint::Timer::default();
+    {
+        let state_anim = Rc::clone(&state);
+        let ui_weak = ui.as_weak();
+        anim_timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(40),
+            move || {
+                if let Some(win) = ui_weak.upgrade() {
+                    let mut s = state_anim.borrow_mut();
+                    if let Some(phase) = s.advance_animation() {
+                        win.set_anim_phase(phase);
                     }
                 }
-            }
-            Ok(Box::new(app))
-        }),
-    )
+            },
+        );
+    }
+
+    // Optional demo screenshot timer: captures PNG via Window::take_snapshot() and exits cleanly.
+    let shot_timer = slint::Timer::default();
+    if let Some(shot_path) = demo::screenshot_path() {
+        let ui_weak = ui.as_weak();
+        shot_timer.start(
+            slint::TimerMode::SingleShot,
+            Duration::from_millis(800),
+            move || {
+                if let Some(win) = ui_weak.upgrade() {
+                    if let Ok(buffer) = win.window().take_snapshot() {
+                        let _ = app::save_png_buffer(
+                            &shot_path,
+                            buffer.width(),
+                            buffer.height(),
+                            buffer.as_bytes(),
+                        );
+                    }
+                }
+                let _ = slint::quit_event_loop();
+            },
+        );
+    }
+
+    ui.show()?;
+    slint::run_event_loop_until_quit()
 }

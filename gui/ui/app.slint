@@ -1,0 +1,506 @@
+import { Theme } from "theme.slint";
+import { IconGlyph, TabButton, FooterHint } from "components.slint";
+import { RelayTab, RelayServiceItem } from "tab_relay.slint";
+import { LaptopTab, GaugeData, SubjectBlockData } from "tab_laptop.slint";
+import { SetupTab, SetupStepSummary, SetupServiceRow } from "tab_setup.slint";
+
+export { RelayServiceItem, GaugeData, SubjectBlockData, SetupStepSummary, SetupServiceRow }
+
+export component MainWindow inherits Window {
+    title: "HopRelay";
+    preferred-width: 760px;
+    preferred-height: 560px;
+    min-width: 640px;
+    min-height: 480px;
+    background: Theme.bg;
+    default-font-family: Theme.font-sans;
+
+    // Navigation & global status
+    in-out property <int> active-tab: 0; // 0 = Relay, 1 = Laptop, 2 = Setup
+    in property <string> freshness-text: "checking...";
+    in property <bool> busy: false;
+    in property <string> footer-message: "";
+    in property <color> footer-message-color: Theme.mid;
+    in property <float> anim-phase: 0.0;
+
+    // Relay tab properties
+    in property <string> relay-gateway-label: "hp-laptop";
+    in property <string> relay-headline-title: "Checking";
+    in property <string> relay-headline-dim: "";
+    in property <string> relay-pc-address: "";
+    in property <color> relay-pc-link-color: Theme.off;
+    in property <bool> relay-pc-link-animated: false;
+    in property <string> relay-laptop-name: "Laptop";
+    in property <string> relay-laptop-address: "";
+    in property <color> relay-laptop-icon-color: Theme.off;
+    in property <bool> relay-laptop-dimmed: false;
+    in property <string> relay-laptop-right-icon: "";
+    in property <color> relay-laptop-right-icon-color: Theme.mid;
+    in property <string> relay-laptop-uptime: "";
+    in property <string> relay-laptop-attention: "";
+    in property <color> relay-laptop-attention-color: Theme.yellow;
+    in property <string> relay-laptop-hint: "";
+    in property <bool> relay-laptop-show-battery-bar: false;
+    in property <float> relay-laptop-battery-fraction: 0.0;
+    in property <string> relay-laptop-battery-label: "";
+    in property <bool> relay-show-untrusted: false;
+    in property <string> relay-untrusted-fingerprint: "";
+    in property <bool> relay-show-vpn: false;
+    in property <color> relay-vpn-link-color: Theme.off;
+    in property <bool> relay-vpn-link-animated: false;
+    in property <string> relay-vpn-icon: Theme.icon-shield;
+    in property <color> relay-vpn-icon-color: Theme.purple;
+    in property <string> relay-vpn-tag: "";
+    in property <color> relay-vpn-tag-color: Theme.purple;
+    in property <string> relay-vpn-pattern: "";
+    in property <bool> relay-vpn-dimmed: false;
+    in property <string> relay-vpn-attention: "";
+    in property <color> relay-trunk-color: Theme.off;
+    in property <bool> relay-trunk-animated: false;
+    in property <[RelayServiceItem]> relay-services: [];
+    in-out property <int> relay-selected-index: 0;
+    in property <bool> relay-has-browser: false;
+
+    // Laptop tab properties
+    in property <string> laptop-computer-label: "Laptop";
+    in property <string> laptop-headline-title: "Checking";
+    in property <string> laptop-headline-dim: "";
+    in property <bool> laptop-online: false;
+    in property <bool> laptop-shutdown-confirm: false;
+    in property <string> laptop-shutdown-confirm-label: "Shut down";
+    in property <GaugeData> laptop-gauge-temp;
+    in property <GaugeData> laptop-gauge-cpu;
+    in property <GaugeData> laptop-gauge-mem;
+    in property <GaugeData> laptop-gauge-disk;
+    in property <SubjectBlockData> laptop-block-power;
+    in property <SubjectBlockData> laptop-block-windows;
+    in property <SubjectBlockData> laptop-block-network;
+    in property <SubjectBlockData> laptop-block-hoprelay;
+
+    // Setup tab properties
+    in property <string> setup-gateway-label: "New gateway";
+    in property <string> setup-headline-title: "Setup";
+    in-out property <int> setup-selected-step: 0;
+    in-out property <int> setup-open-step: -1;
+    in property <SetupStepSummary> setup-step-key;
+    in property <SetupStepSummary> setup-step-laptop;
+    in property <SetupStepSummary> setup-step-bundle;
+    in property <SetupStepSummary> setup-step-services;
+    in property <SetupStepSummary> setup-step-reset;
+
+    in-out property <string> form-key-path;
+    in property <bool> form-key-exists;
+    in-out property <string> form-alias;
+    in-out property <string> form-host;
+    in-out property <string> form-port;
+    in-out property <string> form-user;
+    in-out property <string> form-vpn-pattern;
+    in-out property <string> form-socks-port;
+    in property <string> form-alias-error;
+    in property <string> form-host-error;
+    in property <string> form-port-error;
+    in property <string> form-user-error;
+    in property <string> form-socks-error;
+    in-out property <string> form-client-address;
+    in-out property <string> form-bundle-output;
+    in-out property <bool> form-keep-awake: true;
+    in property <string> form-client-address-error;
+    in property <[SetupServiceRow]> form-services: [];
+    in property <int> editing-service-index: -1;
+    in-out property <string> new-svc-name;
+    in-out property <string> new-svc-host;
+    in-out property <string> new-svc-port;
+    in-out property <string> new-svc-local-port;
+    in-out property <string> new-svc-user;
+    in property <string> new-svc-error;
+    in-out property <bool> form-reset-remove-keys: false;
+    in property <bool> form-reset-confirm: false;
+
+    // Callbacks
+    callback switch-tab(int);
+    callback refresh-clicked();
+    callback relay-select(int);
+    callback relay-toggle(string);
+    callback relay-toggle-selected();
+    callback relay-copy-selected();
+    callback relay-open-browser();
+    callback relay-move-selection(int);
+    callback scan-host-key();
+    callback trust-host-key();
+
+    callback request-shutdown();
+    callback confirm-shutdown();
+    callback cancel-shutdown();
+
+    callback setup-select(int);
+    callback setup-toggle(int);
+    callback setup-move-selection(int);
+    callback setup-open-add-service();
+    callback setup-generate-key();
+    callback setup-save-laptop();
+    callback setup-browse-bundle();
+    callback setup-create-bundle();
+    callback setup-add-service();
+    callback setup-edit-service(int);
+    callback setup-cancel-edit-service();
+    callback setup-remove-service(int);
+    callback setup-request-reset();
+    callback setup-confirm-reset();
+    callback setup-cancel-reset();
+    callback escape-pressed();
+
+    root-focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.escape-pressed();
+                return accept;
+            }
+            // Don't hijack typing when a setup form is expanded
+            if (root.active-tab == 2 && root.setup-open-step >= 0) {
+                return reject;
+            }
+            if (event.text == "1") {
+                root.switch-tab(0);
+                return accept;
+            }
+            if (event.text == "2") {
+                root.switch-tab(1);
+                return accept;
+            }
+            if (event.text == "3") {
+                root.switch-tab(2);
+                return accept;
+            }
+            if (event.text == "r" || event.text == "R") {
+                root.refresh-clicked();
+                return accept;
+            }
+            if (root.active-tab == 0) {
+                if (event.text == Key.UpArrow) {
+                    root.relay-move-selection(-1);
+                    return accept;
+                }
+                if (event.text == Key.DownArrow) {
+                    root.relay-move-selection(1);
+                    return accept;
+                }
+                if (event.text == " ") {
+                    root.relay-toggle-selected();
+                    return accept;
+                }
+                if (event.text == Key.Return) {
+                    root.relay-copy-selected();
+                    return accept;
+                }
+                if (event.text == "b" || event.text == "B") {
+                    root.relay-open-browser();
+                    return accept;
+                }
+            }
+            if (root.active-tab == 2) {
+                if (event.text == Key.UpArrow) {
+                    root.setup-move-selection(-1);
+                    return accept;
+                }
+                if (event.text == Key.DownArrow) {
+                    root.setup-move-selection(1);
+                    return accept;
+                }
+                if (event.text == Key.Return) {
+                    root.setup-toggle(root.setup-selected-step);
+                    return accept;
+                }
+                if (event.text == "a" || event.text == "A") {
+                    root.setup-open-add-service();
+                    return accept;
+                }
+            }
+            reject
+        }
+
+        VerticalLayout {
+            width: parent.width;
+            height: parent.height;
+            spacing: 0px;
+
+            // Top bar
+            Rectangle {
+                height: 46px;
+                background: Theme.bg;
+
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 24px;
+                    spacing: 6px;
+                    alignment: stretch;
+
+                    VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            TabButton {
+                                label: "Relay";
+                                shortcut: "1";
+                                active: root.active-tab == 0;
+                                clicked => { root.switch-tab(0); root-focus.focus(); }
+                            }
+                            TabButton {
+                                label: "Laptop";
+                                shortcut: "2";
+                                active: root.active-tab == 1;
+                                clicked => { root.switch-tab(1); root-focus.focus(); }
+                            }
+                            TabButton {
+                                label: "Setup";
+                                shortcut: "3";
+                                active: root.active-tab == 2;
+                                clicked => { root.switch-tab(2); root-focus.focus(); }
+                            }
+                        }
+                    }
+
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
+
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 26px;
+                            background: transparent;
+
+                            HorizontalLayout {
+                                spacing: 7px;
+                                IconGlyph {
+                                    glyph: Theme.icon-refresh;
+                                    size: 13px;
+                                    icon-color: refresh-touch.has-hover ? Theme.fg : Theme.mid;
+                                }
+                                Text {
+                                    text: root.freshness-text;
+                                    font-family: Theme.font-sans;
+                                    font-size: 13px;
+                                    color: refresh-touch.has-hover ? Theme.fg : Theme.mid;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            refresh-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.refresh-clicked(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Main tab area
+            Rectangle {
+                vertical-stretch: 1;
+                background: Theme.bg;
+
+                if root.active-tab == 0 : RelayTab {
+                    width: parent.width;
+                    height: parent.height;
+                    gateway-label: root.relay-gateway-label;
+                    headline-title: root.relay-headline-title;
+                    headline-dim: root.relay-headline-dim;
+                    pc-address: root.relay-pc-address;
+                    pc-link-color: root.relay-pc-link-color;
+                    pc-link-animated: root.relay-pc-link-animated;
+                    laptop-name: root.relay-laptop-name;
+                    laptop-address: root.relay-laptop-address;
+                    laptop-icon-color: root.relay-laptop-icon-color;
+                    laptop-dimmed: root.relay-laptop-dimmed;
+                    laptop-right-icon: root.relay-laptop-right-icon;
+                    laptop-right-icon-color: root.relay-laptop-right-icon-color;
+                    laptop-uptime: root.relay-laptop-uptime;
+                    laptop-attention: root.relay-laptop-attention;
+                    laptop-attention-color: root.relay-laptop-attention-color;
+                    laptop-hint: root.relay-laptop-hint;
+                    laptop-show-battery-bar: root.relay-laptop-show-battery-bar;
+                    laptop-battery-fraction: root.relay-laptop-battery-fraction;
+                    laptop-battery-label: root.relay-laptop-battery-label;
+                    show-untrusted: root.relay-show-untrusted;
+                    untrusted-fingerprint: root.relay-untrusted-fingerprint;
+                    busy: root.busy;
+                    show-vpn: root.relay-show-vpn;
+                    vpn-link-color: root.relay-vpn-link-color;
+                    vpn-link-animated: root.relay-vpn-link-animated;
+                    vpn-icon: root.relay-vpn-icon;
+                    vpn-icon-color: root.relay-vpn-icon-color;
+                    vpn-tag: root.relay-vpn-tag;
+                    vpn-tag-color: root.relay-vpn-tag-color;
+                    vpn-pattern: root.relay-vpn-pattern;
+                    vpn-dimmed: root.relay-vpn-dimmed;
+                    vpn-attention: root.relay-vpn-attention;
+                    trunk-color: root.relay-trunk-color;
+                    trunk-animated: root.relay-trunk-animated;
+                    services: root.relay-services;
+                    selected-index: root.relay-selected-index;
+                    anim-phase: root.anim-phase;
+                    select-service(i) => { root.relay-select(i); root-focus.focus(); }
+                    toggle-service(id) => { root.relay-toggle(id); root-focus.focus(); }
+                    scan-host-key => { root.scan-host-key(); }
+                    trust-host-key => { root.trust-host-key(); }
+                    open-setup => { root.switch-tab(2); }
+                }
+
+                if root.active-tab == 1 : LaptopTab {
+                    width: parent.width;
+                    height: parent.height;
+                    computer-label: root.laptop-computer-label;
+                    headline-title: root.laptop-headline-title;
+                    headline-dim: root.laptop-headline-dim;
+                    online: root.laptop-online;
+                    shutdown-confirm: root.laptop-shutdown-confirm;
+                    shutdown-confirm-label: root.laptop-shutdown-confirm-label;
+                    busy: root.busy;
+                    gauge-temp: root.laptop-gauge-temp;
+                    gauge-cpu: root.laptop-gauge-cpu;
+                    gauge-mem: root.laptop-gauge-mem;
+                    gauge-disk: root.laptop-gauge-disk;
+                    block-power: root.laptop-block-power;
+                    block-windows: root.laptop-block-windows;
+                    block-network: root.laptop-block-network;
+                    block-hoprelay: root.laptop-block-hoprelay;
+                    request-shutdown => { root.request-shutdown(); }
+                    confirm-shutdown => { root.confirm-shutdown(); }
+                    cancel-shutdown => { root.cancel-shutdown(); }
+                }
+
+                if root.active-tab == 2 : SetupTab {
+                    width: parent.width;
+                    height: parent.height;
+                    gateway-label: root.setup-gateway-label;
+                    headline-title: root.setup-headline-title;
+                    selected-step: root.setup-selected-step;
+                    open-step: root.setup-open-step;
+                    busy: root.busy;
+                    step-key: root.setup-step-key;
+                    step-laptop: root.setup-step-laptop;
+                    step-bundle: root.setup-step-bundle;
+                    step-services: root.setup-step-services;
+                    step-reset: root.setup-step-reset;
+                    form-key-path <=> root.form-key-path;
+                    form-key-exists: root.form-key-exists;
+                    form-alias <=> root.form-alias;
+                    form-host <=> root.form-host;
+                    form-port <=> root.form-port;
+                    form-user <=> root.form-user;
+                    form-vpn-pattern <=> root.form-vpn-pattern;
+                    form-socks-port <=> root.form-socks-port;
+                    form-alias-error: root.form-alias-error;
+                    form-host-error: root.form-host-error;
+                    form-port-error: root.form-port-error;
+                    form-user-error: root.form-user-error;
+                    form-socks-error: root.form-socks-error;
+                    form-client-address <=> root.form-client-address;
+                    form-bundle-output <=> root.form-bundle-output;
+                    form-keep-awake <=> root.form-keep-awake;
+                    form-client-address-error: root.form-client-address-error;
+                    form-services: root.form-services;
+                    editing-service-index: root.editing-service-index;
+                    new-svc-name <=> root.new-svc-name;
+                    new-svc-host <=> root.new-svc-host;
+                    new-svc-port <=> root.new-svc-port;
+                    new-svc-local-port <=> root.new-svc-local-port;
+                    new-svc-user <=> root.new-svc-user;
+                    new-svc-error: root.new-svc-error;
+                    form-reset-remove-keys <=> root.form-reset-remove-keys;
+                    form-reset-confirm: root.form-reset-confirm;
+                    select-step(i) => { root.setup-select(i); }
+                    toggle-step(i) => { root.setup-toggle(i); }
+                    generate-key => { root.setup-generate-key(); }
+                    save-laptop => { root.setup-save-laptop(); }
+                    browse-bundle-output => { root.setup-browse-bundle(); }
+                    create-bundle => { root.setup-create-bundle(); }
+                    add-service => { root.setup-add-service(); }
+                    edit-service(i) => { root.setup-edit-service(i); }
+                    cancel-edit-service => { root.setup-cancel-edit-service(); }
+                    remove-service(i) => { root.setup-remove-service(i); }
+                    request-reset => { root.setup-request-reset(); }
+                    confirm-reset => { root.setup-confirm-reset(); }
+                    cancel-reset => { root.setup-cancel-reset(); }
+                }
+            }
+
+            // Footer
+            Rectangle {
+                height: 44px;
+                background: Theme.bg;
+
+                Rectangle {
+                    x: 24px;
+                    y: 0px;
+                    width: parent.width - 48px;
+                    height: 1px;
+                    background: Theme.line;
+                }
+
+                HorizontalLayout {
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    spacing: 18px;
+                    alignment: start;
+
+                    if root.active-tab == 0 : HorizontalLayout {
+                        spacing: 18px;
+                        VerticalLayout {
+                            alignment: center;
+                            FooterHint { key: "↑↓"; label: "move"; clicked => { root.relay-move-selection(1); } }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            FooterHint { key: "space"; label: "switch on or off"; clicked => { root.relay-toggle-selected(); } }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            FooterHint { key: "↵"; label: "copy address"; clicked => { root.relay-copy-selected(); } }
+                        }
+                        if root.relay-has-browser : VerticalLayout {
+                            alignment: center;
+                            FooterHint { key: "b"; label: "open browser"; clicked => { root.relay-open-browser(); } }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            FooterHint { key: "r"; label: "refresh"; clicked => { root.refresh-clicked(); } }
+                        }
+                    }
+
+                    if root.active-tab == 1 : HorizontalLayout {
+                        spacing: 18px;
+                        VerticalLayout {
+                            alignment: center;
+                            FooterHint { key: "r"; label: "read again"; clicked => { root.refresh-clicked(); } }
+                        }
+                    }
+
+                    if root.active-tab == 2 : HorizontalLayout {
+                        spacing: 18px;
+                        VerticalLayout {
+                            alignment: center;
+                            FooterHint { key: "↑↓"; label: "move"; clicked => { root.setup-move-selection(1); } }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            FooterHint { key: "↵"; label: "open step"; clicked => { root.setup-toggle(root.setup-selected-step); } }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            FooterHint { key: "a"; label: "add service"; clicked => { root.setup-open-add-service(); } }
+                        }
+                    }
+
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
+
+                    if root.footer-message != "" : Text {
+                        text: root.footer-message;
+                        font-family: Theme.font-sans;
+                        font-size: 12.5px;
+                        color: root.footer-message-color;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}

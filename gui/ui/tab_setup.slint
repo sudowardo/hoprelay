@@ -1,0 +1,777 @@
+import { Theme } from "theme.slint";
+import { IconGlyph, HopButton, HopInput, HopCheckbox, DottedVLine, HopScrollArea } from "components.slint";
+
+export struct SetupStepSummary {
+    title: string,
+    tag: string,
+    tag-color: color,
+    subtitle: string,
+    icon: string,
+    icon-color: color,
+    done: bool,
+    rail-color: color,
+}
+
+export struct SetupServiceRow {
+    name: string,
+    host: string,
+    port: string,
+    local-port: string,
+    user: string,
+    local-port-error: string,
+}
+
+export component SetupTab inherits HopScrollArea {
+    in property <string> gateway-label;
+    in property <string> headline-title;
+    in property <int> selected-step: 0;
+    in property <int> open-step: -1; // -1 none, 0..4 step index
+    in property <bool> busy: false;
+
+    in property <SetupStepSummary> step-key;
+    in property <SetupStepSummary> step-laptop;
+    in property <SetupStepSummary> step-bundle;
+    in property <SetupStepSummary> step-services;
+    in property <SetupStepSummary> step-reset;
+
+    // Form fields: Key
+    in-out property <string> form-key-path;
+    in property <bool> form-key-exists;
+
+    // Form fields: Laptop
+    in-out property <string> form-alias;
+    in-out property <string> form-host;
+    in-out property <string> form-port;
+    in-out property <string> form-user;
+    in-out property <string> form-vpn-pattern;
+    in-out property <string> form-socks-port;
+    in property <string> form-alias-error;
+    in property <string> form-host-error;
+    in property <string> form-port-error;
+    in property <string> form-user-error;
+    in property <string> form-socks-error;
+
+    // Form fields: Bundle
+    in-out property <string> form-client-address;
+    in-out property <string> form-bundle-output;
+    in-out property <bool> form-keep-awake: true;
+    in property <string> form-client-address-error;
+
+    // Form fields: Services
+    in property <[SetupServiceRow]> form-services: [];
+    in property <int> editing-service-index: -1;
+    in-out property <string> new-svc-name;
+    in-out property <string> new-svc-host;
+    in-out property <string> new-svc-port;
+    in-out property <string> new-svc-local-port;
+    in-out property <string> new-svc-user;
+    in property <string> new-svc-error;
+
+    // Form fields: Reset
+    in-out property <bool> form-reset-remove-keys: false;
+    in property <bool> form-reset-confirm: false;
+
+    callback select-step(int);
+    callback toggle-step(int);
+    callback generate-key();
+    callback save-laptop();
+    callback browse-bundle-output();
+    callback create-bundle();
+    callback add-service();
+    callback edit-service(int);
+    callback cancel-edit-service();
+    callback remove-service(int);
+    callback request-reset();
+    callback confirm-reset();
+    callback cancel-reset();
+
+    VerticalLayout {
+        padding-top: 10px;
+        padding-bottom: 18px;
+        spacing: 0px;
+
+        // Header
+        VerticalLayout {
+            padding-left: 24px;
+            padding-right: 24px;
+            padding-bottom: 20px;
+            spacing: 4px;
+
+            Text {
+                text: root.gateway-label;
+                font-family: Theme.font-sans;
+                font-size: 13px;
+                color: Theme.mid;
+            }
+
+            Text {
+                text: root.headline-title;
+                font-family: Theme.font-sans;
+                font-size: 42px;
+                font-weight: 400;
+                letter-spacing: -1px;
+                color: Theme.fg;
+            }
+        }
+
+        // Step 0: Key for this PC (56px = 7 * 8px keeps rail dot spacing seamless across row boundaries)
+        Rectangle {
+            background: root.selected-step == 0 ? Theme.sel : transparent;
+
+            DottedVLine {
+                x: 35px;
+                y: 35px;
+                height: max(0px, parent.height - 35px);
+                line-color: root.step-key.rail-color;
+                animated: false;
+            }
+
+            VerticalLayout {
+                padding-left: 24px;
+                padding-right: 24px;
+
+                Rectangle {
+                    height: 56px;
+                    background: transparent;
+
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.select-step(0);
+                            root.toggle-step(0);
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-top: 9px;
+                        padding-bottom: 9px;
+                        spacing: 12px;
+
+                        VerticalLayout {
+                            alignment: start;
+                            padding-top: 2px;
+                            IconGlyph {
+                                width: 24px;
+                                glyph: root.step-key.icon;
+                                size: 18px;
+                                icon-color: root.step-key.icon-color;
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 3px;
+
+                            HorizontalLayout {
+                                spacing: 9px;
+                                alignment: start;
+                                Text {
+                                    text: root.step-key.title;
+                                    font-family: Theme.font-sans;
+                                    font-size: 15px;
+                                    font-weight: 500;
+                                    color: Theme.fg;
+                                }
+                                if root.step-key.tag != "" : Text {
+                                    text: root.step-key.tag;
+                                    font-family: Theme.font-sans;
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    color: root.step-key.tag-color;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            Text {
+                                text: root.step-key.subtitle;
+                                font-family: Theme.font-mono;
+                                font-size: 12px;
+                                color: Theme.mid;
+                            }
+                        }
+
+                        if root.step-key.done : VerticalLayout {
+                            alignment: center;
+                            IconGlyph {
+                                glyph: Theme.icon-check;
+                                size: 16px;
+                                icon-color: Theme.green;
+                            }
+                        }
+                    }
+                }
+
+                if root.open-step == 0 : VerticalLayout {
+                    padding-left: 36px;
+                    padding-bottom: 14px;
+                    spacing: 10px;
+
+                    HopInput {
+                        label: "Private key path on this PC";
+                        value <=> root.form-key-path;
+                        mono: true;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        HopButton {
+                            label: root.form-key-exists ? "Key already exists" : "Generate ed25519 key";
+                            icon: Theme.icon-key;
+                            accent: root.form-key-exists ? Theme.dim : Theme.green;
+                            enabled: !root.busy && !root.form-key-exists;
+                            clicked => { root.generate-key(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Step 1: Laptop
+        Rectangle {
+            background: root.selected-step == 1 ? Theme.sel : transparent;
+
+            if root.open-step != 0 : DottedVLine {
+                x: 35px;
+                y: 3px;
+                height: 4px;
+                line-color: root.step-key.rail-color;
+                animated: false;
+            }
+            DottedVLine {
+                x: 35px;
+                y: 35px;
+                height: max(0px, parent.height - 35px);
+                line-color: root.step-laptop.rail-color;
+                animated: false;
+            }
+
+            VerticalLayout {
+                padding-left: 24px;
+                padding-right: 24px;
+
+                Rectangle {
+                    height: 56px;
+                    background: transparent;
+
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.select-step(1);
+                            root.toggle-step(1);
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-top: 9px;
+                        padding-bottom: 9px;
+                        spacing: 12px;
+
+                        VerticalLayout {
+                            alignment: start;
+                            padding-top: 2px;
+                            IconGlyph {
+                                width: 24px;
+                                glyph: root.step-laptop.icon;
+                                size: 18px;
+                                icon-color: root.step-laptop.icon-color;
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 3px;
+
+                            HorizontalLayout {
+                                spacing: 9px;
+                                alignment: start;
+                                Text {
+                                    text: root.step-laptop.title;
+                                    font-family: Theme.font-sans;
+                                    font-size: 15px;
+                                    font-weight: 500;
+                                    color: Theme.fg;
+                                }
+                                if root.step-laptop.tag != "" : Text {
+                                    text: root.step-laptop.tag;
+                                    font-family: Theme.font-sans;
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    color: root.step-laptop.tag-color;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            Text {
+                                text: root.step-laptop.subtitle;
+                                font-family: Theme.font-sans;
+                                font-size: 12.5px;
+                                color: Theme.mid;
+                            }
+                        }
+
+                        if root.step-laptop.done : VerticalLayout {
+                            alignment: center;
+                            IconGlyph {
+                                glyph: Theme.icon-check;
+                                size: 16px;
+                                icon-color: Theme.green;
+                            }
+                        }
+                    }
+                }
+
+                if root.open-step == 1 : VerticalLayout {
+                    padding-left: 36px;
+                    padding-bottom: 14px;
+                    spacing: 10px;
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        HopInput { horizontal-stretch: 1; label: "Alias"; value <=> root.form-alias; error: root.form-alias-error; mono: true; }
+                        HopInput { horizontal-stretch: 1; label: "Laptop IP or host"; value <=> root.form-host; error: root.form-host-error; mono: true; }
+                        HopInput { width: 84px; label: "SSH port"; value <=> root.form-port; error: root.form-port-error; mono: true; }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        HopInput { horizontal-stretch: 1; label: "Windows account (whoami)"; value <=> root.form-user; error: root.form-user-error; mono: true; }
+                        HopInput { horizontal-stretch: 1; label: "VPN adapter pattern (optional)"; value <=> root.form-vpn-pattern; placeholder: "Fortinet*"; mono: true; }
+                        HopInput { width: 100px; label: "Browser port"; value <=> root.form-socks-port; error: root.form-socks-error; placeholder: "1080"; mono: true; }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        HopButton {
+                            label: "Save laptop";
+                            accent: Theme.green;
+                            enabled: !root.busy;
+                            clicked => { root.save-laptop(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Step 2: Laptop bundle
+        Rectangle {
+            background: root.selected-step == 2 ? Theme.sel : transparent;
+
+            if root.open-step != 1 : DottedVLine {
+                x: 35px;
+                y: 3px;
+                height: 4px;
+                line-color: root.step-laptop.rail-color;
+                animated: false;
+            }
+            DottedVLine {
+                x: 35px;
+                y: 35px;
+                height: max(0px, parent.height - 35px);
+                line-color: root.step-bundle.rail-color;
+                animated: false;
+            }
+
+            VerticalLayout {
+                padding-left: 24px;
+                padding-right: 24px;
+
+                Rectangle {
+                    height: 56px;
+                    background: transparent;
+
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.select-step(2);
+                            root.toggle-step(2);
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-top: 9px;
+                        padding-bottom: 9px;
+                        spacing: 12px;
+
+                        VerticalLayout {
+                            alignment: start;
+                            padding-top: 2px;
+                            IconGlyph {
+                                width: 24px;
+                                glyph: root.step-bundle.icon;
+                                size: 18px;
+                                icon-color: root.step-bundle.icon-color;
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 3px;
+
+                            HorizontalLayout {
+                                spacing: 9px;
+                                alignment: start;
+                                Text {
+                                    text: root.step-bundle.title;
+                                    font-family: Theme.font-sans;
+                                    font-size: 15px;
+                                    font-weight: 500;
+                                    color: Theme.fg;
+                                }
+                                if root.step-bundle.tag != "" : Text {
+                                    text: root.step-bundle.tag;
+                                    font-family: Theme.font-sans;
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    color: root.step-bundle.tag-color;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            Text {
+                                text: root.step-bundle.subtitle;
+                                font-family: Theme.font-sans;
+                                font-size: 12.5px;
+                                color: Theme.mid;
+                            }
+                        }
+
+                        if root.step-bundle.done : VerticalLayout {
+                            alignment: center;
+                            IconGlyph {
+                                glyph: Theme.icon-check;
+                                size: 16px;
+                                icon-color: Theme.green;
+                            }
+                        }
+                    }
+                }
+
+                if root.open-step == 2 : VerticalLayout {
+                    padding-left: 36px;
+                    padding-bottom: 14px;
+                    spacing: 10px;
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        HopInput { width: 170px; label: "This PC's IPv4"; value <=> root.form-client-address; error: root.form-client-address-error; mono: true; }
+                        HopInput { horizontal-stretch: 1; label: "Bundle zip path"; value <=> root.form-bundle-output; mono: true; }
+                        VerticalLayout {
+                            alignment: end;
+                            padding-bottom: 1px;
+                            HopButton {
+                                label: "Browse";
+                                accent: Theme.mid;
+                                enabled: !root.busy;
+                                clicked => { root.browse-bundle-output(); }
+                            }
+                        }
+                    }
+
+                    HopCheckbox {
+                        checked <=> root.form-keep-awake;
+                        label: "Keep the laptop awake on AC power";
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        HopButton {
+                            label: "Create bundle";
+                            icon: Theme.icon-package;
+                            accent: Theme.orange;
+                            enabled: !root.busy;
+                            clicked => { root.create-bundle(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Step 3: Services
+        Rectangle {
+            background: root.selected-step == 3 ? Theme.sel : transparent;
+
+            if root.open-step != 2 : DottedVLine {
+                x: 35px;
+                y: 3px;
+                height: 4px;
+                line-color: root.step-bundle.rail-color;
+                animated: false;
+            }
+
+            VerticalLayout {
+                padding-left: 24px;
+                padding-right: 24px;
+
+                Rectangle {
+                    height: 56px;
+                    background: transparent;
+
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.select-step(3);
+                            root.toggle-step(3);
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-top: 9px;
+                        padding-bottom: 9px;
+                        spacing: 12px;
+
+                        VerticalLayout {
+                            alignment: start;
+                            padding-top: 2px;
+                            IconGlyph {
+                                width: 24px;
+                                glyph: root.step-services.icon;
+                                size: 18px;
+                                icon-color: root.step-services.icon-color;
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 3px;
+
+                            HorizontalLayout {
+                                spacing: 9px;
+                                alignment: start;
+                                Text {
+                                    text: root.step-services.title;
+                                    font-family: Theme.font-sans;
+                                    font-size: 15px;
+                                    font-weight: 500;
+                                    color: Theme.fg;
+                                }
+                                if root.step-services.tag != "" : Text {
+                                    text: root.step-services.tag;
+                                    font-family: Theme.font-sans;
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    color: root.step-services.tag-color;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            Text {
+                                text: root.step-services.subtitle;
+                                font-family: Theme.font-sans;
+                                font-size: 12.5px;
+                                color: Theme.mid;
+                            }
+                        }
+
+                        if root.step-services.done : VerticalLayout {
+                            alignment: center;
+                            IconGlyph {
+                                glyph: Theme.icon-check;
+                                size: 16px;
+                                icon-color: Theme.green;
+                            }
+                        }
+                    }
+                }
+
+                if root.open-step == 3 : VerticalLayout {
+                    padding-left: 36px;
+                    padding-bottom: 14px;
+                    spacing: 10px;
+
+                    for svc[i] in root.form-services : HorizontalLayout {
+                        spacing: 10px;
+                        height: 28px;
+
+                        Text {
+                            text: svc.name;
+                            font-family: Theme.font-sans;
+                            font-size: 13px;
+                            font-weight: 500;
+                            color: Theme.fg;
+                            vertical-alignment: center;
+                            width: 110px;
+                        }
+
+                        Text {
+                            text: svc.host + ":" + svc.port;
+                            font-family: Theme.font-mono;
+                            font-size: 12px;
+                            color: Theme.mid;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+
+                        if svc.local-port != "" : Text {
+                            text: "127.0.0.1:" + svc.local-port;
+                            font-family: Theme.font-mono;
+                            font-size: 12px;
+                            color: Theme.blue;
+                            vertical-alignment: center;
+                        }
+
+                        HopButton {
+                            label: "Edit";
+                            accent: Theme.mid;
+                            enabled: !root.busy;
+                            clicked => { root.edit-service(i); }
+                        }
+
+                        HopButton {
+                            label: "Remove";
+                            accent: Theme.pink;
+                            enabled: !root.busy;
+                            clicked => { root.remove-service(i); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        HopInput { width: 110px; label: "Name"; value <=> root.new-svc-name; placeholder: "bastion"; mono: true; }
+                        HopInput { horizontal-stretch: 1; label: "Remote host"; value <=> root.new-svc-host; placeholder: "bastion.example.com"; mono: true; }
+                        HopInput { width: 70px; label: "Port"; value <=> root.new-svc-port; placeholder: "22"; mono: true; }
+                        HopInput { width: 88px; label: "Local port"; value <=> root.new-svc-local-port; placeholder: "2222"; mono: true; }
+                        HopInput { width: 92px; label: "User"; value <=> root.new-svc-user; placeholder: "optional"; mono: true; }
+                    }
+
+                    if root.new-svc-error != "" : Text {
+                        text: root.new-svc-error;
+                        font-family: Theme.font-sans;
+                        font-size: 12px;
+                        color: Theme.pink;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        HopButton {
+                            label: root.editing-service-index >= 0 ? "Save service" : "Add service";
+                            accent: root.editing-service-index >= 0 ? Theme.green : Theme.blue;
+                            enabled: !root.busy;
+                            clicked => { root.add-service(); }
+                        }
+                        if root.editing-service-index >= 0 : HopButton {
+                            label: "Cancel";
+                            accent: Theme.mid;
+                            enabled: !root.busy;
+                            clicked => { root.cancel-edit-service(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Hairline separator before Reset
+        HorizontalLayout {
+            padding-left: 24px;
+            padding-right: 24px;
+            padding-top: 8px;
+            padding-bottom: 8px;
+            Rectangle {
+                height: 1px;
+                background: Theme.line;
+            }
+        }
+
+        // Step 4: Reset this PC
+        Rectangle {
+            background: root.selected-step == 4 ? Theme.sel : transparent;
+
+            VerticalLayout {
+                padding-left: 24px;
+                padding-right: 24px;
+
+                Rectangle {
+                    height: 54px;
+                    background: transparent;
+
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.select-step(4);
+                            root.toggle-step(4);
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-top: 8px;
+                        padding-bottom: 8px;
+                        spacing: 12px;
+
+                        VerticalLayout {
+                            alignment: start;
+                            padding-top: 2px;
+                            IconGlyph {
+                                width: 24px;
+                                glyph: root.step-reset.icon;
+                                size: 18px;
+                                icon-color: root.step-reset.icon-color;
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 3px;
+
+                            Text {
+                                text: root.step-reset.title;
+                                font-family: Theme.font-sans;
+                                font-size: 15px;
+                                font-weight: 500;
+                                color: Theme.fg;
+                            }
+
+                            Text {
+                                text: root.step-reset.subtitle;
+                                font-family: Theme.font-sans;
+                                font-size: 12.5px;
+                                color: Theme.mid;
+                            }
+                        }
+                    }
+                }
+
+                if root.open-step == 4 : VerticalLayout {
+                    padding-left: 36px;
+                    padding-bottom: 14px;
+                    spacing: 10px;
+
+                    HopCheckbox {
+                        checked <=> root.form-reset-remove-keys;
+                        label: "Also delete the SSH key pair on this PC";
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+
+                        if !root.form-reset-confirm : HopButton {
+                            label: "Reset this PC";
+                            icon: Theme.icon-trash;
+                            accent: Theme.mid;
+                            enabled: !root.busy;
+                            clicked => { root.request-reset(); }
+                        }
+
+                        if root.form-reset-confirm : HopButton {
+                            label: root.form-reset-remove-keys ? "Remove config and keys" : "Remove HopRelay files";
+                            icon: Theme.icon-trash;
+                            accent: Theme.pink;
+                            enabled: !root.busy;
+                            clicked => { root.confirm-reset(); }
+                        }
+
+                        if root.form-reset-confirm : HopButton {
+                            label: "Cancel";
+                            accent: Theme.mid;
+                            enabled: !root.busy;
+                            clicked => { root.cancel-reset(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -104,6 +104,7 @@ pub struct GatewayStatus {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[allow(dead_code)]
 pub struct ResetItem {
     pub path: String,
     #[allow(dead_code)]
@@ -187,7 +188,9 @@ pub fn valid_alias(value: &str) -> bool {
 }
 
 pub fn valid_host(value: &str) -> bool {
-    !value.is_empty() && !value.chars().any(char::is_whitespace)
+    !value.is_empty()
+        && !value.starts_with('-')
+        && !value.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 pub fn valid_required_user(value: &str) -> bool {

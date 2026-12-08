@@ -58,6 +58,7 @@ pub fn local_port_error(value: &str, used_ports: &[u16]) -> Option<&'static str>
     None
 }
 
+#[allow(dead_code)]
 pub fn valid_optional_local_port(value: &str) -> bool {
     let trimmed = value.trim();
     trimmed.is_empty()

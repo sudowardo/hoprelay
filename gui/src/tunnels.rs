@@ -97,6 +97,7 @@ pub fn tunnel_args(gateway: &Gateway, kind: TunnelKind<'_>, paths: &AppPaths) ->
             args.push(format!("127.0.0.1:{socks_port}"));
         }
     }
+    args.push("--".to_string());
     args.push(gateway.host.clone());
     args
 }
@@ -387,6 +388,7 @@ mod tests {
             "dev",
             "-L",
             "127.0.0.1:2222:bastion.example.com:22",
+            "--",
             "192.0.2.11",
         ];
         assert_eq!(

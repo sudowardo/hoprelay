@@ -1,0 +1,515 @@
+import { Theme } from "theme.slint";
+import { IconGlyph, HopSwitch, HopButton, AttentionLine, DottedBar, DottedVLine, DottedHLine, HopScrollArea } from "components.slint";
+
+export struct RelayServiceItem {
+    id: string,
+    name: string,
+    tag: string,
+    tag-color: color,
+    subtitle: string,
+    address: string,
+    icon: string,
+    icon-color: color,
+    switch-on: bool,
+    switch-enabled: bool,
+    switch-color: color,
+    branch-animated: bool,
+    branch-color: color,
+    dimmed: bool,
+    failed-detail: string,
+}
+
+export component RelayTab inherits HopScrollArea {
+    in property <string> gateway-label;
+    in property <string> headline-title;
+    in property <string> headline-dim;
+
+    in property <string> pc-address;
+    in property <color> pc-link-color: Theme.green;
+    in property <bool> pc-link-animated: false;
+
+    in property <string> laptop-name;
+    in property <string> laptop-address;
+    in property <color> laptop-icon-color: Theme.green;
+    in property <bool> laptop-dimmed: false;
+    in property <string> laptop-right-icon: "";
+    in property <color> laptop-right-icon-color: Theme.mid;
+    in property <string> laptop-uptime: "";
+    in property <string> laptop-attention: "";
+    in property <color> laptop-attention-color: Theme.yellow;
+    in property <string> laptop-hint: "";
+    in property <bool> laptop-show-battery-bar: false;
+    in property <float> laptop-battery-fraction: 0.0;
+    in property <string> laptop-battery-label: "";
+
+    in property <bool> show-untrusted: false;
+    in property <string> untrusted-fingerprint: "";
+    in property <bool> busy: false;
+
+    in property <bool> show-vpn: true;
+    in property <color> vpn-link-color: Theme.purple;
+    in property <bool> vpn-link-animated: false;
+    in property <string> vpn-icon: Theme.icon-shield;
+    in property <color> vpn-icon-color: Theme.purple;
+    in property <string> vpn-tag: "connected";
+    in property <color> vpn-tag-color: Theme.purple;
+    in property <string> vpn-pattern: "";
+    in property <bool> vpn-dimmed: false;
+    in property <string> vpn-attention: "";
+
+    in property <color> trunk-color: Theme.blue;
+    in property <bool> trunk-animated: false;
+    in property <[RelayServiceItem]> services: [];
+    in property <int> selected-index: 0;
+    in property <float> anim-phase: 0.0;
+
+    callback select-service(int);
+    callback toggle-service(string);
+    callback scan-host-key();
+    callback trust-host-key();
+    callback open-setup();
+
+    VerticalLayout {
+        padding-top: 10px;
+        padding-bottom: 16px;
+        spacing: 0px;
+
+        // Header block
+        VerticalLayout {
+            padding-left: 24px;
+            padding-right: 24px;
+            padding-bottom: 18px;
+            spacing: 4px;
+
+            Text {
+                text: root.gateway-label;
+                font-family: Theme.font-sans;
+                font-size: 13px;
+                color: Theme.mid;
+            }
+
+            HorizontalLayout {
+                spacing: 14px;
+                alignment: start;
+
+                Text {
+                    text: root.headline-title;
+                    font-family: Theme.font-sans;
+                    font-size: 42px;
+                    font-weight: 400;
+                    letter-spacing: -1px;
+                    color: Theme.fg;
+                    vertical-alignment: bottom;
+                }
+
+                if root.headline-dim != "" : VerticalLayout {
+                    alignment: end;
+                    padding-bottom: 8px;
+                    Text {
+                        text: root.headline-dim;
+                        font-family: Theme.font-sans;
+                        font-size: 13px;
+                        color: Theme.dim;
+                    }
+                }
+            }
+        }
+
+        // Row 1: This PC
+        Rectangle {
+            height: 28px;
+            background: transparent;
+
+            HorizontalLayout {
+                padding-left: 24px;
+                padding-right: 24px;
+                spacing: 10px;
+                alignment: start;
+
+                IconGlyph {
+                    width: 24px;
+                    glyph: Theme.icon-monitor;
+                    size: 18px;
+                    icon-color: Theme.fg;
+                }
+
+                Text {
+                    text: "This PC";
+                    font-family: Theme.font-sans;
+                    font-size: 15px;
+                    font-weight: 500;
+                    color: Theme.fg;
+                    vertical-alignment: center;
+                }
+
+                if root.pc-address != "" : Text {
+                    text: root.pc-address;
+                    font-family: Theme.font-mono;
+                    font-size: 12.5px;
+                    color: Theme.mid;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // Connector: This PC -> Laptop
+        Rectangle {
+            height: 20px;
+            background: transparent;
+
+            DottedVLine {
+                x: 35px;
+                y: 2px;
+                height: 16px;
+                line-color: root.pc-link-color;
+                animated: root.pc-link-animated;
+                phase: root.anim-phase;
+            }
+        }
+
+        // Row 2: Laptop (plus optional attention / battery / untrusted block)
+        Rectangle {
+            background: transparent;
+
+            // Vertical trunk below Laptop icon if VPN or services follow
+            if root.show-vpn || root.services.length > 0 : DottedVLine {
+                x: 35px;
+                y: 28px;
+                height: max(0px, parent.height - 28px);
+                line-color: root.vpn-link-color;
+                animated: root.vpn-link-animated;
+                phase: root.anim-phase;
+            }
+
+            VerticalLayout {
+                padding-left: 24px;
+                padding-right: 24px;
+                spacing: 4px;
+
+                HorizontalLayout {
+                    height: 26px;
+                    spacing: 10px;
+
+                    IconGlyph {
+                        width: 24px;
+                        glyph: Theme.icon-laptop;
+                        size: 18px;
+                        icon-color: root.laptop-icon-color;
+                    }
+
+                    Text {
+                        text: root.laptop-name;
+                        font-family: Theme.font-sans;
+                        font-size: 15px;
+                        font-weight: 500;
+                        color: root.laptop-dimmed ? Theme.mid : Theme.fg;
+                        vertical-alignment: center;
+                    }
+
+                    if root.laptop-address != "" : Text {
+                        text: root.laptop-address;
+                        font-family: Theme.font-mono;
+                        font-size: 12.5px;
+                        color: root.laptop-dimmed ? Theme.dim : Theme.mid;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
+
+                    if root.laptop-right-icon != "" : IconGlyph {
+                        glyph: root.laptop-right-icon;
+                        size: 14px;
+                        icon-color: root.laptop-right-icon-color;
+                    }
+
+                    if root.laptop-uptime != "" : HorizontalLayout {
+                        spacing: 5px;
+                        IconGlyph {
+                            glyph: Theme.icon-clock;
+                            size: 13px;
+                            icon-color: Theme.dim;
+                        }
+                        Text {
+                            text: root.laptop-uptime;
+                            font-family: Theme.font-sans;
+                            font-size: 12.5px;
+                            color: Theme.mid;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                if root.laptop-attention != "" : HorizontalLayout {
+                    padding-left: 34px;
+                    AttentionLine {
+                        text: root.laptop-attention;
+                        accent: root.laptop-attention-color;
+                    }
+                }
+
+                if root.laptop-hint != "" : HorizontalLayout {
+                    padding-left: 34px;
+                    Text {
+                        text: root.laptop-hint;
+                        font-family: Theme.font-sans;
+                        font-size: 12.5px;
+                        color: Theme.mid;
+                        wrap: word-wrap;
+                    }
+                }
+
+                if root.laptop-show-battery-bar : HorizontalLayout {
+                    padding-left: 34px;
+                    padding-top: 2px;
+                    spacing: 10px;
+                    alignment: start;
+
+                    VerticalLayout {
+                        alignment: center;
+                        DottedBar {
+                            width: 120px;
+                            fraction: root.laptop-battery-fraction;
+                            fill-color: Theme.orange;
+                        }
+                    }
+
+                    Text {
+                        text: root.laptop-battery-label;
+                        font-family: Theme.font-sans;
+                        font-size: 12px;
+                        color: Theme.orange;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if root.show-untrusted : VerticalLayout {
+                    padding-left: 34px;
+                    padding-top: 6px;
+                    padding-bottom: 4px;
+                    spacing: 6px;
+
+                    Text {
+                        text: "Verify the laptop's SSH fingerprint before trusting it.";
+                        font-family: Theme.font-sans;
+                        font-size: 12.5px;
+                        color: Theme.mid;
+                    }
+
+                    if root.untrusted-fingerprint != "" : Text {
+                        text: root.untrusted-fingerprint;
+                        font-family: Theme.font-mono;
+                        font-size: 12px;
+                        color: Theme.orange;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+
+                        HopButton {
+                            label: root.untrusted-fingerprint == "" ? "Scan fingerprint" : "Scan again";
+                            accent: Theme.fg;
+                            enabled: !root.busy;
+                            clicked => { root.scan-host-key(); }
+                        }
+
+                        if root.untrusted-fingerprint != "" : HopButton {
+                            label: "Trust this laptop";
+                            accent: Theme.green;
+                            enabled: !root.busy;
+                            clicked => { root.trust-host-key(); }
+                        }
+                    }
+                }
+
+                // Bottom breathing room for connector
+                Rectangle { height: 14px; background: transparent; }
+            }
+        }
+
+        // Row 3: VPN (when configured)
+        if root.show-vpn : Rectangle {
+            background: transparent;
+
+            if root.services.length > 0 : DottedVLine {
+                x: 35px;
+                y: 28px;
+                height: max(0px, parent.height - 28px);
+                line-color: root.trunk-color;
+                animated: root.trunk-animated;
+                phase: root.anim-phase;
+            }
+
+            VerticalLayout {
+                padding-left: 24px;
+                padding-right: 24px;
+                spacing: 4px;
+
+                HorizontalLayout {
+                    height: 26px;
+                    spacing: 10px;
+
+                    IconGlyph {
+                        width: 24px;
+                        glyph: root.vpn-icon;
+                        size: 18px;
+                        icon-color: root.vpn-icon-color;
+                    }
+
+                    Text {
+                        text: "VPN";
+                        font-family: Theme.font-sans;
+                        font-size: 15px;
+                        font-weight: 500;
+                        color: root.vpn-dimmed ? Theme.mid : Theme.fg;
+                        vertical-alignment: center;
+                    }
+
+                    if root.vpn-tag != "" : Text {
+                        text: root.vpn-tag;
+                        font-family: Theme.font-sans;
+                        font-size: 12px;
+                        font-weight: 500;
+                        color: root.vpn-tag-color;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
+
+                    if root.vpn-pattern != "" : Text {
+                        text: root.vpn-pattern;
+                        font-family: Theme.font-mono;
+                        font-size: 12.5px;
+                        color: Theme.dim;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if root.vpn-attention != "" : HorizontalLayout {
+                    padding-left: 34px;
+                    AttentionLine {
+                        text: root.vpn-attention;
+                        accent: Theme.orange;
+                    }
+                }
+
+                Rectangle { height: 14px; background: transparent; }
+            }
+        }
+
+        // Service + Browser branches hanging off the trunk (48px = 6 * 8px so dotted trunk stays seam-free across rows)
+        for svc[idx] in root.services : Rectangle {
+            height: 48px;
+            background: idx == root.selected-index ? Theme.sel : transparent;
+
+            // Vertical trunk down to center of this branch (and continuing if not last)
+            DottedVLine {
+                x: 35px;
+                y: 0px;
+                height: idx == root.services.length - 1 ? 18px : parent.height;
+                line-color: root.trunk-color;
+                animated: root.trunk-animated;
+                phase: root.anim-phase;
+            }
+
+            // Horizontal branch into service icon
+            DottedHLine {
+                x: 37px;
+                y: 16px;
+                width: 22px;
+                line-color: svc.branch-color;
+                animated: svc.branch-animated;
+                phase: root.anim-phase;
+            }
+
+            TouchArea {
+                clicked => { root.select-service(idx); }
+            }
+
+            HorizontalLayout {
+                padding-left: 62px;
+                padding-right: 24px;
+                padding-top: 5px;
+                padding-bottom: 5px;
+                spacing: 10px;
+
+                VerticalLayout {
+                    alignment: start;
+                    padding-top: 1px;
+                    IconGlyph {
+                        width: 22px;
+                        glyph: svc.icon;
+                        size: 18px;
+                        icon-color: svc.icon-color;
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 3px;
+
+                    HorizontalLayout {
+                        spacing: 9px;
+                        alignment: start;
+
+                        Text {
+                            text: svc.name;
+                            font-family: Theme.font-sans;
+                            font-size: 15px;
+                            font-weight: 500;
+                            color: svc.dimmed ? Theme.mid : Theme.fg;
+                            vertical-alignment: center;
+                        }
+
+                        if svc.tag != "" : Text {
+                            text: svc.tag;
+                            font-family: Theme.font-sans;
+                            font-size: 12px;
+                            font-weight: 500;
+                            color: svc.tag-color;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Text {
+                        text: svc.failed-detail != "" ? svc.failed-detail : svc.subtitle;
+                        font-family: svc.id == "browser" ? Theme.font-sans : Theme.font-mono;
+                        font-size: 12px;
+                        color: svc.failed-detail != "" ? Theme.pink : (svc.dimmed ? Theme.dim : Theme.mid);
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: start;
+                    padding-top: 2px;
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: end;
+
+                        if svc.address != "" : Text {
+                            text: svc.address;
+                            font-family: Theme.font-mono;
+                            font-size: 13px;
+                            color: svc.switch-on ? Theme.fg : Theme.dim;
+                            vertical-alignment: center;
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            HopSwitch {
+                                on: svc.switch-on;
+                                enabled: svc.switch-enabled;
+                                active-color: svc.switch-color;
+                                toggled => {
+                                    root.select-service(idx);
+                                    root.toggle-service(svc.id);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

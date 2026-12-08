@@ -5,7 +5,7 @@ description: How HopRelay's desktop app (gui/) applies the ar-dark-minimal-ui de
 
 # HopRelay: how the design language applies
 
-Read the global skill `ar-dark-minimal-ui` first: it is the language, and this file only says how HopRelay uses it. `reference.html`, next to this file, is the approved visual reference; open it in a browser before changing anything visual. The egui app in `gui/` implements it; `docs/images/` holds captures of the real app.
+Read the global skill `ar-dark-minimal-ui` first: it is the language, and this file only says how HopRelay uses it. `reference.html`, next to this file, is the approved visual reference; open it in a browser before changing anything visual. The Slint app in `gui/` implements it; `docs/images/` holds captures of the real app.
 
 ## Approval status
 
@@ -75,9 +75,9 @@ Closing the window hides the app to the notification area; quitting is only from
 
 English in the app. "Browser", not "SOCKS tunnel"; "Delay from this PC", not "RTT". In mockups and docs use only RFC 5737 addresses, `127.0.0.1` and `example.com`; the repo's hygiene test fails on real ones.
 
-## egui notes
+## Slint notes
 
-- Pure black visuals with no panel strokes or shadows; rows are custom painted.
-- The rail, switch and keycaps are painter shapes. Request repaints for moving dots only while a link is alive and the window is visible.
-- Embed Geist, Geist Mono and an icon set; check the binary size afterwards.
+- Pure black visuals with no panel strokes or shadows; layout lives in declarative `.slint` files under `gui/ui/` (`theme.slint`, `components.slint`, `tab_relay.slint`, `tab_laptop.slint`, `tab_setup.slint`, `app.slint`).
+- The rail, switches, keycaps, dotted bars, and dark minimal scrollbar (`HopScrollArea`) are custom Slint components. Advance the animation phase only while a link is alive and the window is visible (never while hidden in the tray).
+- Embed Geist, Geist Mono and Lucide via `.slint` font imports; check the binary size afterwards.
 - Number keys switch tabs, arrows move the selection, and the footer shows the keys that work on the selected row.

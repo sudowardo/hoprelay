@@ -16,6 +16,7 @@ pub fn scan(host: &str, port: u16) -> Result<String, String> {
         .arg("ed25519")
         .arg("-p")
         .arg(port.to_string())
+        .arg("--")
         .arg(host);
     #[cfg(windows)]
     command.creation_flags(CREATE_NO_WINDOW);
