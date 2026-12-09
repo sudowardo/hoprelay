@@ -162,6 +162,10 @@ mod tests {
                     user: Some("ubuntu".to_string()),
                     identity_file: None,
                     local_port: Some(2222),
+                    bind_address: None,
+                    map_host: false,
+                    local_hostname: None,
+                    via_bastion: None,
                 }],
             }],
         }
@@ -239,6 +243,83 @@ mod tests {
             .unwrap();
         let data = bridge.call("GetConfig", serde_json::json!({})).unwrap();
         assert!(data["gateways"][0]["targets"][0]["localPort"].is_null());
+    }
+
+    #[test]
+    fn save_then_get_config_round_trips_via_bastion_with_and_without_map_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = test_bridge(dir.path());
+        let mut config = sample_config(dir.path());
+        config.gateways[0].targets = vec![
+            Target {
+                name: "db-plain".to_string(),
+                host: "192.0.2.50".to_string(),
+                port: 5432,
+                user: Some("migrator".to_string()),
+                identity_file: None,
+                local_port: Some(5433),
+                bind_address: None,
+                map_host: false,
+                local_hostname: None,
+                via_bastion: Some(crate::model::ViaBastion {
+                    host: "bastion.example.com".to_string(),
+                    port: 22,
+                    user: "ops".to_string(),
+                    identity_file: r"C:\Users\Alex Example\keys\bastion_rsa".to_string(),
+                    forward_port: 5433,
+                    remote_bind_host: "127.0.0.1".to_string(),
+                    open_shell: false,
+                }),
+            },
+            Target {
+                name: "db-mapped".to_string(),
+                host: "192.0.2.51".to_string(),
+                port: 5432,
+                user: Some("migrator".to_string()),
+                identity_file: None,
+                local_port: Some(5432),
+                bind_address: Some("127.0.10.1".to_string()),
+                map_host: true,
+                local_hostname: Some("db.example.com".to_string()),
+                via_bastion: Some(crate::model::ViaBastion {
+                    host: "bastion.example.com".to_string(),
+                    port: 22,
+                    user: "ops".to_string(),
+                    identity_file: r"C:\Users\Alex Example\keys\bastion_rsa".to_string(),
+                    forward_port: 5434,
+                    remote_bind_host: "127.0.0.1".to_string(),
+                    open_shell: true,
+                }),
+            },
+        ];
+        bridge
+            .call(
+                "SaveConfig",
+                serde_json::json!({ "config": serde_json::to_value(&config).unwrap() }),
+            )
+            .unwrap();
+        let data = bridge.call("GetConfig", serde_json::json!({})).unwrap();
+        let gateways: Vec<Gateway> = serde_json::from_value(data["gateways"].clone()).unwrap();
+        assert_eq!(gateways[0].targets.len(), 2);
+        assert_eq!(gateways[0].targets[0].name, "db-plain");
+        assert!(!gateways[0].targets[0].map_host);
+        assert_eq!(
+            gateways[0].targets[0].via_bastion.as_ref().unwrap().host,
+            "bastion.example.com"
+        );
+        assert_eq!(gateways[0].targets[1].name, "db-mapped");
+        assert!(gateways[0].targets[1].map_host);
+        assert_eq!(
+            gateways[0].targets[1].local_hostname.as_deref(),
+            Some("db.example.com")
+        );
+        assert!(
+            gateways[0].targets[1]
+                .via_bastion
+                .as_ref()
+                .unwrap()
+                .open_shell
+        );
     }
 
     #[test]

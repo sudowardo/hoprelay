@@ -281,17 +281,22 @@ export component DottedHLine inherits Rectangle {
 }
 
 export component HopInput inherits VerticalLayout {
-    in property <string> label;
+    in property <string> label: "";
     in-out property <string> value;
     in property <string> error: "";
     in property <string> placeholder: "";
     in property <bool> mono: false;
     callback edited(string);
+    callback accepted();
 
     min-width: 0px;
     spacing: 4px;
 
-    Text {
+    public function focus-input() {
+        input.focus();
+    }
+
+    if root.label != "" : Text {
         text: root.label;
         font-family: Theme.font-sans;
         font-size: 12px;
@@ -306,6 +311,11 @@ export component HopInput inherits VerticalLayout {
         border-color: input.has-focus ? Theme.fg : (root.error != "" ? Theme.pink : Theme.off);
         background: Theme.sel;
         clip: true;
+
+        TouchArea {
+            mouse-cursor: text;
+            clicked => { input.focus(); }
+        }
 
         HorizontalLayout {
             padding-left: 9px;
@@ -323,6 +333,7 @@ export component HopInput inherits VerticalLayout {
                 vertical-alignment: center;
                 single-line: true;
                 edited => { root.edited(self.text); }
+                accepted => { root.accepted(); }
             }
         }
 

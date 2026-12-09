@@ -1,11 +1,18 @@
 use crate::bridge::Bridge;
 use crate::hostkey;
 use crate::keygen;
-use crate::model::{BundleResult, Config, Gateway, GatewayStatus, ResetItem};
+use crate::model::{BundleResult, Config, Gateway, GatewayStatus, HostsStatus, ResetItem};
 use crate::paths::AppPaths;
 use std::path::PathBuf;
+use std::process::{Command as ProcessCommand, Stdio};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[allow(dead_code)]
 pub enum Command {
@@ -38,6 +45,9 @@ pub enum Command {
     ShutdownGateway {
         gateway: Option<String>,
     },
+    LoadHostsStatus,
+    SyncHosts,
+    ClearHosts,
 }
 
 pub struct LoadedConfig {
@@ -53,7 +63,7 @@ pub struct HostKeyInfo {
 #[allow(dead_code)]
 pub enum Event {
     ConfigLoaded(Result<LoadedConfig, String>),
-    ConfigSaved(Result<Vec<String>, String>),
+    ConfigSaved(Result<Box<Config>, String>),
     KeyGenerated(Result<(), String>),
     BundleCreated(Result<BundleResult, String>),
     StatusPolled {
@@ -65,6 +75,9 @@ pub enum Event {
     ResetPreviewed(Result<Vec<ResetItem>, String>),
     ResetDone(Result<Vec<ResetItem>, String>),
     GatewayShutdown(Result<(), String>),
+    HostsStatusLoaded(Result<HostsStatus, String>),
+    HostsSynced(Result<HostsStatus, String>),
+    HostsCleared(Result<HostsStatus, String>),
 }
 
 pub struct Worker {
@@ -77,9 +90,9 @@ impl Worker {
         let (command_tx, command_rx) = std::sync::mpsc::channel::<Command>();
         let (event_tx, event_rx) = std::sync::mpsc::channel::<Event>();
         std::thread::spawn(move || {
-            let bridge = Bridge::new(psd1_path, paths.clone());
+            let bridge = Bridge::new(psd1_path.clone(), paths.clone());
             while let Ok(command) = command_rx.recv() {
-                let event = handle_command(&bridge, &paths, command);
+                let event = handle_command(&bridge, &paths, &psd1_path, command);
                 if event_tx.send(event).is_err() {
                     break;
                 }
@@ -103,7 +116,12 @@ impl Worker {
     }
 }
 
-fn handle_command(bridge: &Bridge, paths: &AppPaths, command: Command) -> Event {
+fn handle_command(
+    bridge: &Bridge,
+    paths: &AppPaths,
+    psd1_path: &std::path::Path,
+    command: Command,
+) -> Event {
     match command {
         Command::LoadConfig => Event::ConfigLoaded(load_config(bridge)),
         Command::SaveConfig(config) => Event::ConfigSaved(save_config(bridge, config)),
@@ -139,7 +157,131 @@ fn handle_command(bridge: &Bridge, paths: &AppPaths, command: Command) -> Event 
         Command::ShutdownGateway { gateway } => {
             Event::GatewayShutdown(shutdown_gateway(bridge, gateway))
         }
+        Command::LoadHostsStatus => Event::HostsStatusLoaded(load_hosts_status(bridge)),
+        Command::SyncHosts => Event::HostsSynced(sync_hosts(bridge, paths, psd1_path)),
+        Command::ClearHosts => Event::HostsCleared(clear_hosts(bridge, psd1_path)),
     }
+}
+
+fn hosts_path_override() -> Option<String> {
+    std::env::var("HOPRELAY_HOSTS_PATH")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+}
+
+fn load_hosts_status(bridge: &Bridge) -> Result<HostsStatus, String> {
+    let mut params = serde_json::json!({});
+    if let Some(path) = hosts_path_override() {
+        params["hostsPath"] = serde_json::Value::String(path);
+    }
+    let data = bridge.call("GetHostsStatus", params)?;
+    serde_json::from_value(data).map_err(|e| format!("Could not understand hosts status data: {e}"))
+}
+
+fn ps_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+fn run_elevated_hosts_action(psd1_path: &std::path::Path, action_line: &str) -> Result<(), String> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let temp = std::env::temp_dir();
+    let script_path = temp.join(format!("hoprelay-hosts-{pid}-{stamp}.ps1"));
+    let result_path = temp.join(format!("hoprelay-hosts-{pid}-{stamp}.out"));
+    let script_body = format!(
+        "$ErrorActionPreference = 'Stop'\r\ntry {{\r\n    Import-Module {} -Force\r\n    {}\r\n    [IO.File]::WriteAllText({}, 'OK', (New-Object System.Text.UTF8Encoding $false))\r\n}} catch {{\r\n    [IO.File]::WriteAllText({}, $_.Exception.Message, (New-Object System.Text.UTF8Encoding $false))\r\n    exit 1\r\n}}\r\n",
+        ps_single_quote(&psd1_path.to_string_lossy()),
+        action_line,
+        ps_single_quote(&result_path.to_string_lossy()),
+        ps_single_quote(&result_path.to_string_lossy()),
+    );
+    std::fs::write(&script_path, script_body)
+        .map_err(|e| format!("Could not prepare elevated hosts script: {e}"))?;
+
+    let launcher = format!(
+        "$ErrorActionPreference='Stop'; $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',{}); exit $p.ExitCode",
+        ps_single_quote(&script_path.to_string_lossy())
+    );
+    let mut cmd = ProcessCommand::new("powershell.exe");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        &launcher,
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let output = cmd
+        .output()
+        .map_err(|e| format!("Could not request administrator permission: {e}"));
+    let result_text = std::fs::read_to_string(&result_path).ok();
+    // Best-effort cleanup of our own temporary helper files.
+    let _ = std::fs::remove_file(&script_path);
+    let _ = std::fs::remove_file(&result_path);
+
+    let output = output?;
+    if output.status.success() && result_text.as_deref().map(str::trim) == Some("OK") {
+        return Ok(());
+    }
+    if let Some(text) = result_text {
+        let trimmed = text.trim();
+        if !trimmed.is_empty() && trimmed != "OK" {
+            return Err(trimmed.to_string());
+        }
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if stderr.to_lowercase().contains("cancel") {
+        return Err("Administrator permission was cancelled.".to_string());
+    }
+    Err(if stderr.is_empty() {
+        "Could not update the Windows hosts file.".to_string()
+    } else {
+        stderr
+    })
+}
+
+fn sync_hosts(
+    bridge: &Bridge,
+    paths: &AppPaths,
+    psd1_path: &std::path::Path,
+) -> Result<HostsStatus, String> {
+    if let Some(override_path) = hosts_path_override() {
+        bridge.call(
+            "SyncHosts",
+            serde_json::json!({ "hostsPath": override_path }),
+        )?;
+        return load_hosts_status(bridge);
+    }
+    let action = format!(
+        "Sync-HopRelayHostsFile -ConfigPath {} -Confirm:$false | Out-Null",
+        ps_single_quote(&paths.config_path.to_string_lossy())
+    );
+    run_elevated_hosts_action(psd1_path, &action)?;
+    load_hosts_status(bridge)
+}
+
+fn clear_hosts(bridge: &Bridge, psd1_path: &std::path::Path) -> Result<HostsStatus, String> {
+    if let Some(override_path) = hosts_path_override() {
+        bridge.call(
+            "ClearHosts",
+            serde_json::json!({ "hostsPath": override_path }),
+        )?;
+        return load_hosts_status(bridge);
+    }
+    run_elevated_hosts_action(
+        psd1_path,
+        "Clear-HopRelayHostsFile -Confirm:$false | Out-Null",
+    )?;
+    load_hosts_status(bridge)
 }
 
 fn load_config(bridge: &Bridge) -> Result<LoadedConfig, String> {
@@ -169,16 +311,17 @@ fn load_config(bridge: &Bridge) -> Result<LoadedConfig, String> {
     })
 }
 
-fn save_config(bridge: &Bridge, config: Config) -> Result<Vec<String>, String> {
+fn save_config(bridge: &Bridge, config: Config) -> Result<Box<Config>, String> {
     let value =
-        serde_json::to_value(config).map_err(|e| format!("Could not serialize config: {e}"))?;
+        serde_json::to_value(&config).map_err(|e| format!("Could not serialize config: {e}"))?;
     let data = bridge.call("SaveConfig", serde_json::json!({ "config": value }))?;
-    serde_json::from_value(
+    let _generated: Vec<String> = serde_json::from_value(
         data.get("generatedFiles")
             .cloned()
             .unwrap_or_else(|| serde_json::json!([])),
     )
-    .map_err(|e| format!("Could not understand saved config data: {e}"))
+    .map_err(|e| format!("Could not understand saved config data: {e}"))?;
+    Ok(Box::new(config))
 }
 
 fn create_bundle(

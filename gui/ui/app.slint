@@ -2,9 +2,9 @@ import { Theme } from "theme.slint";
 import { IconGlyph, TabButton, FooterHint } from "components.slint";
 import { RelayTab, RelayServiceItem } from "tab_relay.slint";
 import { LaptopTab, GaugeData, SubjectBlockData } from "tab_laptop.slint";
-import { SetupTab, SetupStepSummary, SetupServiceRow } from "tab_setup.slint";
+import { SetupTab, SetupStepSummary, SetupServiceRow, SetupHostRow } from "tab_setup.slint";
 
-export { RelayServiceItem, GaugeData, SubjectBlockData, SetupStepSummary, SetupServiceRow }
+export { RelayServiceItem, GaugeData, SubjectBlockData, SetupStepSummary, SetupServiceRow, SetupHostRow }
 
 export component MainWindow inherits Window {
     title: "HopRelay";
@@ -60,6 +60,9 @@ export component MainWindow inherits Window {
     in property <[RelayServiceItem]> relay-services: [];
     in-out property <int> relay-selected-index: 0;
     in property <bool> relay-has-browser: false;
+    in property <string> relay-otp-service-id: "";
+    in property <string> relay-otp-bastion-host: "";
+    in-out property <string> relay-otp-code: "";
 
     // Laptop tab properties
     in property <string> laptop-computer-label: "Laptop";
@@ -86,6 +89,7 @@ export component MainWindow inherits Window {
     in property <SetupStepSummary> setup-step-laptop;
     in property <SetupStepSummary> setup-step-bundle;
     in property <SetupStepSummary> setup-step-services;
+    in property <SetupStepSummary> setup-step-domains;
     in property <SetupStepSummary> setup-step-reset;
 
     in-out property <string> form-key-path;
@@ -112,7 +116,19 @@ export component MainWindow inherits Window {
     in-out property <string> new-svc-port;
     in-out property <string> new-svc-local-port;
     in-out property <string> new-svc-user;
+    in-out property <bool> new-svc-map-host: false;
+    in-out property <string> new-svc-local-hostname;
+    in-out property <bool> new-svc-via-bastion: false;
+    in-out property <string> new-svc-bastion-host;
+    in-out property <string> new-svc-bastion-port;
+    in-out property <string> new-svc-bastion-user;
+    in-out property <string> new-svc-bastion-key;
+    in-out property <string> new-svc-bastion-fwd-port;
+    in-out property <bool> new-svc-bastion-shell: false;
     in property <string> new-svc-error;
+    in property <[SetupHostRow]> form-hosts-desired: [];
+    in property <int> form-hosts-current-count: 0;
+    in property <bool> form-hosts-in-sync: true;
     in-out property <bool> form-reset-remove-keys: false;
     in property <bool> form-reset-confirm: false;
 
@@ -125,6 +141,8 @@ export component MainWindow inherits Window {
     callback relay-copy-selected();
     callback relay-open-browser();
     callback relay-move-selection(int);
+    callback relay-submit-otp();
+    callback relay-cancel-otp();
     callback scan-host-key();
     callback trust-host-key();
 
@@ -140,10 +158,13 @@ export component MainWindow inherits Window {
     callback setup-save-laptop();
     callback setup-browse-bundle();
     callback setup-create-bundle();
+    callback setup-browse-bastion-key();
     callback setup-add-service();
     callback setup-edit-service(int);
     callback setup-cancel-edit-service();
     callback setup-remove-service(int);
+    callback setup-sync-hosts();
+    callback setup-clear-hosts();
     callback setup-request-reset();
     callback setup-confirm-reset();
     callback setup-cancel-reset();
@@ -154,6 +175,10 @@ export component MainWindow inherits Window {
             if (event.text == Key.Escape) {
                 root.escape-pressed();
                 return accept;
+            }
+            // Don't hijack typing when an inline OTP prompt is active on Relay
+            if (root.active-tab == 0 && root.relay-otp-service-id != "") {
+                return reject;
             }
             // Don't hijack typing when a setup form is expanded
             if (root.active-tab == 2 && root.setup-open-step >= 0) {
@@ -337,8 +362,13 @@ export component MainWindow inherits Window {
                     services: root.relay-services;
                     selected-index: root.relay-selected-index;
                     anim-phase: root.anim-phase;
-                    select-service(i) => { root.relay-select(i); root-focus.focus(); }
-                    toggle-service(id) => { root.relay-toggle(id); root-focus.focus(); }
+                    otp-service-id: root.relay-otp-service-id;
+                    otp-bastion-host: root.relay-otp-bastion-host;
+                    otp-code <=> root.relay-otp-code;
+                    select-service(i) => { root.relay-select(i); if (root.relay-otp-service-id == "") { root-focus.focus(); } }
+                    toggle-service(id) => { root.relay-toggle(id); if (root.relay-otp-service-id == "") { root-focus.focus(); } }
+                    submit-otp => { root.relay-submit-otp(); if (root.relay-otp-service-id == "") { root-focus.focus(); } }
+                    cancel-otp => { root.relay-cancel-otp(); root-focus.focus(); }
                     scan-host-key => { root.scan-host-key(); }
                     trust-host-key => { root.trust-host-key(); }
                     open-setup => { root.switch-tab(2); }
@@ -379,6 +409,7 @@ export component MainWindow inherits Window {
                     step-laptop: root.setup-step-laptop;
                     step-bundle: root.setup-step-bundle;
                     step-services: root.setup-step-services;
+                    step-domains: root.setup-step-domains;
                     step-reset: root.setup-step-reset;
                     form-key-path <=> root.form-key-path;
                     form-key-exists: root.form-key-exists;
@@ -404,7 +435,19 @@ export component MainWindow inherits Window {
                     new-svc-port <=> root.new-svc-port;
                     new-svc-local-port <=> root.new-svc-local-port;
                     new-svc-user <=> root.new-svc-user;
+                    new-svc-map-host <=> root.new-svc-map-host;
+                    new-svc-local-hostname <=> root.new-svc-local-hostname;
+                    new-svc-via-bastion <=> root.new-svc-via-bastion;
+                    new-svc-bastion-host <=> root.new-svc-bastion-host;
+                    new-svc-bastion-port <=> root.new-svc-bastion-port;
+                    new-svc-bastion-user <=> root.new-svc-bastion-user;
+                    new-svc-bastion-key <=> root.new-svc-bastion-key;
+                    new-svc-bastion-fwd-port <=> root.new-svc-bastion-fwd-port;
+                    new-svc-bastion-shell <=> root.new-svc-bastion-shell;
                     new-svc-error: root.new-svc-error;
+                    form-hosts-desired: root.form-hosts-desired;
+                    form-hosts-current-count: root.form-hosts-current-count;
+                    form-hosts-in-sync: root.form-hosts-in-sync;
                     form-reset-remove-keys <=> root.form-reset-remove-keys;
                     form-reset-confirm: root.form-reset-confirm;
                     select-step(i) => { root.setup-select(i); }
@@ -413,10 +456,13 @@ export component MainWindow inherits Window {
                     save-laptop => { root.setup-save-laptop(); }
                     browse-bundle-output => { root.setup-browse-bundle(); }
                     create-bundle => { root.setup-create-bundle(); }
+                    browse-bastion-key => { root.setup-browse-bastion-key(); }
                     add-service => { root.setup-add-service(); }
                     edit-service(i) => { root.setup-edit-service(i); }
                     cancel-edit-service => { root.setup-cancel-edit-service(); }
                     remove-service(i) => { root.setup-remove-service(i); }
+                    sync-hosts => { root.setup-sync-hosts(); }
+                    clear-hosts => { root.setup-clear-hosts(); }
                     request-reset => { root.setup-request-reset(); }
                     confirm-reset => { root.setup-confirm-reset(); }
                     cancel-reset => { root.setup-cancel-reset(); }

@@ -2,8 +2,9 @@ use crate::browser;
 use crate::demo::{self, DemoState};
 use crate::keygen;
 use crate::model::{
-    merge_quick_status, valid_alias, valid_host, valid_optional_user, valid_port,
-    valid_required_user, valid_socks_port, Config, Gateway, GatewayStatus, Target,
+    allocate_loopback_address, merge_quick_status, valid_alias, valid_host, valid_hosts_domain,
+    valid_optional_user, valid_port, valid_required_user, valid_socks_port, Config, Gateway,
+    GatewayStatus, HostsEntry, HostsStatus, Target, ViaBastion,
 };
 use crate::net;
 use crate::paths::{expand_home, AppPaths};
@@ -15,9 +16,10 @@ use crate::view_model::{
 };
 use crate::worker::{Command, Event, HostKeyInfo, LoadedConfig, Worker};
 use crate::{
-    GaugeData, MainWindow, RelayServiceItem, SetupServiceRow, SetupStepSummary, SubjectBlockData,
+    GaugeData, MainWindow, RelayServiceItem, SetupHostRow, SetupServiceRow, SetupStepSummary,
+    SubjectBlockData,
 };
-use slint::{Color, ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -120,6 +122,89 @@ fn close_action(close_requested: bool, has_tray: bool, quit_requested: bool) -> 
     }
 }
 
+fn desired_hosts_entries(config: &Config) -> Vec<HostsEntry> {
+    let mut seen = HashSet::new();
+    let mut entries = Vec::new();
+    for gateway in &config.gateways {
+        for target in &gateway.targets {
+            if !target.map_host {
+                continue;
+            }
+            let hostname = target.effective_hostname().to_string();
+            if seen.insert(hostname.to_ascii_lowercase()) {
+                entries.push(HostsEntry {
+                    ip: target.effective_bind_address().to_string(),
+                    hostname,
+                });
+            }
+        }
+    }
+    entries.sort_by(|a, b| {
+        a.hostname
+            .to_ascii_lowercase()
+            .cmp(&b.hostname.to_ascii_lowercase())
+    });
+    entries
+}
+
+fn demo_hosts_status(config: &Config, in_sync: bool) -> HostsStatus {
+    let desired = desired_hosts_entries(config);
+    let current = if in_sync { desired.clone() } else { Vec::new() };
+    HostsStatus {
+        hosts_path: r"C:\Windows\System32\drivers\etc\hosts".to_string(),
+        in_sync: in_sync || desired.is_empty(),
+        desired,
+        current,
+    }
+}
+
+fn sync_vec_model<T: PartialEq + Clone + 'static>(
+    current: &ModelRc<T>,
+    next: Vec<T>,
+    setter: impl FnOnce(ModelRc<T>),
+) {
+    // Updating an existing VecModel in-place prevents Slint repeaters from tearing down
+    // child widgets (such as the inline OTP TextInput) on every 200ms tick.
+    if let Some(vec_model) = current.as_any().downcast_ref::<VecModel<T>>() {
+        let existing_len = vec_model.row_count();
+        let next_len = next.len();
+        let common = existing_len.min(next_len);
+        for (i, item) in next.iter().take(common).enumerate() {
+            if vec_model.row_data(i).as_ref() != Some(item) {
+                vec_model.set_row_data(i, item.clone());
+            }
+        }
+        if next_len > existing_len {
+            for item in next.into_iter().skip(existing_len) {
+                vec_model.push(item);
+            }
+        } else if existing_len > next_len {
+            for i in (next_len..existing_len).rev() {
+                vec_model.remove(i);
+            }
+        }
+    } else {
+        setter(ModelRc::new(VecModel::from(next)));
+    }
+}
+
+fn reset_service_form(ui: &MainWindow) {
+    ui.set_new_svc_name(SharedString::default());
+    ui.set_new_svc_host(SharedString::default());
+    ui.set_new_svc_port(SharedString::from("22"));
+    ui.set_new_svc_local_port(SharedString::from(suggested_local_port(22).to_string()));
+    ui.set_new_svc_user(SharedString::default());
+    ui.set_new_svc_map_host(false);
+    ui.set_new_svc_local_hostname(SharedString::default());
+    ui.set_new_svc_via_bastion(false);
+    ui.set_new_svc_bastion_host(SharedString::default());
+    ui.set_new_svc_bastion_port(SharedString::from("22"));
+    ui.set_new_svc_bastion_user(SharedString::default());
+    ui.set_new_svc_bastion_key(SharedString::default());
+    ui.set_new_svc_bastion_fwd_port(SharedString::from("5433"));
+    ui.set_new_svc_bastion_shell(false);
+}
+
 pub struct AppState {
     paths: AppPaths,
     worker: Option<Worker>,
@@ -140,6 +225,7 @@ pub struct AppState {
     // Relay state
     tunnels: TunnelManager,
     desired_tunnels: HashMap<String, bool>,
+    otp_prompt_service: Option<String>,
     relay_selected_index: usize,
     browser_open_pending: bool,
     host_key_info: Option<HostKeyInfo>,
@@ -153,6 +239,7 @@ pub struct AppState {
     // Setup state
     setup_selected_step: SetupStep,
     setup_open_step: Option<SetupStep>,
+    hosts_status: Option<HostsStatus>,
     reset_confirm: bool,
     reset_remove_keys: bool,
     form_initialized: bool,
@@ -163,6 +250,7 @@ pub struct AppState {
     form_socks_error: String,
     form_client_address_error: String,
     editing_service_index: Option<usize>,
+    pending_reset_service_form: bool,
     new_svc_error: String,
 
     #[cfg(windows)]
@@ -198,6 +286,7 @@ impl AppState {
             footer_message: None,
             tunnels: TunnelManager::new(),
             desired_tunnels: HashMap::new(),
+            otp_prompt_service: None,
             relay_selected_index: 0,
             browser_open_pending: false,
             host_key_info: None,
@@ -206,11 +295,13 @@ impl AppState {
             anim_started: Instant::now(),
             shutdown_confirm: std::env::var("HOPRELAY_DEMO_CONFIRM").is_ok(),
             setup_selected_step: SetupStep::Bundle,
-            setup_open_step: if demo::setup_open_demo() {
-                Some(SetupStep::Bundle)
-            } else {
-                None
+            setup_open_step: match demo::setup_open_demo().as_deref() {
+                Some("services") => Some(SetupStep::Services),
+                Some("domains") => Some(SetupStep::Domains),
+                Some(_) => Some(SetupStep::Bundle),
+                None => None,
             },
+            hosts_status: None,
             reset_confirm: false,
             reset_remove_keys: false,
             form_initialized: false,
@@ -221,6 +312,7 @@ impl AppState {
             form_socks_error: String::new(),
             form_client_address_error: String::new(),
             editing_service_index: None,
+            pending_reset_service_form: false,
             new_svc_error: String::new(),
             #[cfg(windows)]
             tray: None,
@@ -231,10 +323,16 @@ impl AppState {
             state.config = cfg;
             state.config_exists = true;
             state.gateway_status = Some(demo::status(demo_state));
+            state.hosts_status = Some(demo_hosts_status(&state.config, true));
             state.status_updated_at = Some(Instant::now() - Duration::from_secs(1));
             state.detail_updated_at = Some(Instant::now() - Duration::from_secs(1));
             state.desired_tunnels.insert("bastion".to_string(), true);
             state.desired_tunnels.insert("browser".to_string(), true);
+            if demo::otp_demo() {
+                state.otp_prompt_service = Some("records-db".to_string());
+                state.desired_tunnels.insert("records-db".to_string(), true);
+                state.relay_selected_index = 1;
+            }
             if demo_state == DemoState::Untrusted && std::env::var("HOPRELAY_DEMO_HOSTKEY").is_ok()
             {
                 state.host_key_info = Some(HostKeyInfo {
@@ -284,6 +382,13 @@ impl AppState {
         }
     }
 
+    #[cfg(windows)]
+    pub fn mark_tray_visible(&self) {
+        if let Some(tray) = &self.tray {
+            tray.mark_visible();
+        }
+    }
+
     #[cfg(not(windows))]
     pub fn mark_tray_hidden(&self) {}
 
@@ -304,6 +409,7 @@ impl AppState {
         }
         self.tunnels.stop_all();
         self.desired_tunnels.clear();
+        self.otp_prompt_service = None;
         self.selected_gateway = index;
         self.relay_selected_index = 0;
         self.gateway_status = None;
@@ -385,6 +491,7 @@ impl AppState {
                 self.shutdown_confirm = false;
                 self.tunnels.stop_all();
                 self.desired_tunnels.clear();
+                self.otp_prompt_service = None;
                 self.demo = Some(DemoState::Off);
                 self.gateway_status = Some(demo::status(DemoState::Off));
                 self.show_message("Laptop is shutting down", COLOR_MID);
@@ -398,11 +505,38 @@ impl AppState {
             Command::SaveConfig(cfg) => {
                 self.config = cfg;
                 self.config_exists = true;
+                self.hosts_status = Some(demo_hosts_status(&self.config, false));
                 self.show_message("Saved configuration (demo)", COLOR_GREEN);
             }
             Command::Reset { .. } => {
                 self.reset_confirm = false;
+                self.hosts_status = Some(demo_hosts_status(
+                    &Config {
+                        schema_version: 1,
+                        gateways: Vec::new(),
+                    },
+                    true,
+                ));
                 self.show_message("Client reset complete (demo)", COLOR_MID);
+            }
+            Command::LoadHostsStatus => {
+                let in_sync = self.hosts_status.as_ref().is_none_or(|s| s.in_sync);
+                self.hosts_status = Some(demo_hosts_status(&self.config, in_sync));
+            }
+            Command::SyncHosts => {
+                self.hosts_status = Some(demo_hosts_status(&self.config, true));
+                self.show_message("Synchronized Windows hosts (demo)", COLOR_GREEN);
+            }
+            Command::ClearHosts => {
+                let desired = desired_hosts_entries(&self.config);
+                let in_sync = desired.is_empty();
+                self.hosts_status = Some(HostsStatus {
+                    hosts_path: r"C:\Windows\System32\drivers\etc\hosts".to_string(),
+                    in_sync,
+                    desired,
+                    current: Vec::new(),
+                });
+                self.show_message("Cleared HopRelay entries from hosts (demo)", COLOR_MID);
             }
             Command::LoadConfig | Command::PreviewReset { .. } => {}
         }
@@ -477,12 +611,22 @@ impl AppState {
             Event::ConfigSaved(result) => {
                 self.busy = false;
                 match result {
-                    Ok(_) => {
+                    Ok(saved_cfg) => {
+                        self.config = *saved_cfg;
                         self.config_exists = true;
+                        self.editing_service_index = None;
+                        self.new_svc_error.clear();
                         self.show_message("Saved configuration", COLOR_GREEN);
+                        self.start_command(Command::LoadHostsStatus);
                         self.refresh_now();
                     }
-                    Err(err) => self.set_error(err),
+                    Err(err) => {
+                        self.pending_reset_service_form = false;
+                        if self.setup_open_step == Some(SetupStep::Services) {
+                            self.new_svc_error = err.clone();
+                        }
+                        self.set_error(err);
+                    }
                 }
             }
             Event::KeyGenerated(result) => {
@@ -555,6 +699,7 @@ impl AppState {
                     Ok(_) => {
                         self.tunnels.stop_all();
                         self.desired_tunnels.clear();
+                        self.otp_prompt_service = None;
                         self.config_exists = false;
                         self.config.gateways.clear();
                         self.gateway_status = None;
@@ -570,7 +715,39 @@ impl AppState {
                     Ok(()) => {
                         self.tunnels.stop_all();
                         self.desired_tunnels.clear();
+                        self.otp_prompt_service = None;
                         self.show_message("Shutdown requested on laptop", COLOR_MID);
+                    }
+                    Err(err) => self.set_error(err),
+                }
+            }
+            Event::HostsStatusLoaded(result) => {
+                self.busy = false;
+                match result {
+                    Ok(status) => self.hosts_status = Some(status),
+                    Err(err) => self.set_error(err),
+                }
+            }
+            Event::HostsSynced(result) => {
+                self.busy = false;
+                match result {
+                    Ok(status) => {
+                        let count = status.current.len();
+                        self.hosts_status = Some(status);
+                        self.show_message(
+                            format!("Synced {count} domain(s) to Windows hosts"),
+                            COLOR_GREEN,
+                        );
+                    }
+                    Err(err) => self.set_error(err),
+                }
+            }
+            Event::HostsCleared(result) => {
+                self.busy = false;
+                match result {
+                    Ok(status) => {
+                        self.hosts_status = Some(status);
+                        self.show_message("Removed HopRelay entries from Windows hosts", COLOR_MID);
                     }
                     Err(err) => self.set_error(err),
                 }
@@ -593,9 +770,11 @@ impl AppState {
                         }
                     }
                     self.form_initialized = false;
+                    self.start_command(Command::LoadHostsStatus);
                     self.refresh_now();
                 } else {
                     self.tab = Tab::Setup;
+                    self.start_command(Command::LoadHostsStatus);
                 }
             }
             Err(err) => self.set_error(err),
@@ -650,7 +829,7 @@ impl AppState {
             let key = TunnelKey::new(&gw.name, &target.name);
             if matches!(
                 self.tunnels.state(&key),
-                TunnelState::Running | TunnelState::Starting
+                TunnelState::Running | TunnelState::Starting | TunnelState::WaitingForAuth
             ) {
                 count += 1;
             }
@@ -681,20 +860,34 @@ impl AppState {
             .selected_gateway()
             .map(|g| g.name.clone())
             .unwrap_or_default();
-        let failed_keys: Vec<String> = self
+        let stopped_keys: Vec<String> = self
             .desired_tunnels
-            .keys()
-            .filter(|service| {
+            .iter()
+            .filter(|(_, &desired)| desired)
+            .filter(|(service, _)| {
+                if self.otp_prompt_service.as_deref() == Some(service.as_str()) {
+                    return false;
+                }
                 let key = if service.as_str() == "browser" {
                     TunnelKey::browser(&gw_name)
                 } else {
                     TunnelKey::new(&gw_name, service)
                 };
-                matches!(self.tunnels.state(&key), TunnelState::Failed(_))
+                let state = self.tunnels.state(&key);
+                if matches!(state, TunnelState::Failed(_)) {
+                    return true;
+                }
+                // Interactive or OTP via-bastion sessions should not auto-respawn after they exit.
+                let is_bastion = self.selected_gateway().is_some_and(|g| {
+                    g.targets
+                        .iter()
+                        .any(|t| t.name == **service && t.via_bastion.is_some())
+                });
+                is_bastion && state == TunnelState::Off
             })
-            .cloned()
+            .map(|(service, _)| service.clone())
             .collect();
-        for service in failed_keys {
+        for service in stopped_keys {
             self.desired_tunnels.insert(service, false);
         }
         if self.demo.is_some() {
@@ -712,6 +905,9 @@ impl AppState {
             return;
         }
         for target in &gateway.targets {
+            if target.via_bastion.is_some() {
+                continue;
+            }
             if self
                 .desired_tunnels
                 .get(&target.name)
@@ -727,7 +923,8 @@ impl AppState {
                     TunnelKey::new(&gateway.name, &target.name),
                     &gateway,
                     TunnelSpec::Service {
-                        target: target.clone(),
+                        target: Box::new(target.clone()),
+                        otp: None,
                     },
                     &self.paths,
                 ) {
@@ -772,6 +969,40 @@ impl AppState {
         };
         let desired = !self.desired_tunnels.get(service).copied().unwrap_or(false);
         self.desired_tunnels.insert(service.to_string(), desired);
+
+        let is_headless_bastion = gateway.targets.iter().any(|t| {
+            t.name == service
+                && t.via_bastion
+                    .as_ref()
+                    .is_some_and(|bastion| !bastion.open_shell)
+        });
+
+        if !desired {
+            if self.otp_prompt_service.as_deref() == Some(service) {
+                self.otp_prompt_service = None;
+            }
+            if self.demo.is_some() {
+                return;
+            }
+            let key = if service == "browser" {
+                TunnelKey::browser(&gateway.name)
+            } else {
+                TunnelKey::new(&gateway.name, service)
+            };
+            self.tunnels.stop(&key);
+            return;
+        }
+
+        if is_headless_bastion {
+            if let Some(prev) = self.otp_prompt_service.take() {
+                if prev != service {
+                    self.desired_tunnels.insert(prev, false);
+                }
+            }
+            self.otp_prompt_service = Some(service.to_string());
+            return;
+        }
+
         if self.demo.is_some() {
             return;
         }
@@ -780,10 +1011,6 @@ impl AppState {
         } else {
             TunnelKey::new(&gateway.name, service)
         };
-        if !desired {
-            self.tunnels.stop(&key);
-            return;
-        }
         if service == "browser" {
             if let Some(socks_port) = gateway.socks_port {
                 if let Err(err) = self.tunnels.start(
@@ -801,13 +1028,58 @@ impl AppState {
                 key,
                 &gateway,
                 TunnelSpec::Service {
-                    target: target.clone(),
+                    target: Box::new(target.clone()),
+                    otp: None,
                 },
                 &self.paths,
             ) {
                 self.desired_tunnels.insert(service.to_string(), false);
                 self.set_error(err);
             }
+        }
+    }
+
+    pub fn submit_otp(&mut self, raw_code: &str) -> bool {
+        let code = raw_code.trim().to_string();
+        if code.is_empty() {
+            self.set_error("Enter the verification code".to_string());
+            return false;
+        }
+        let Some(service) = self.otp_prompt_service.take() else {
+            return false;
+        };
+        if self.demo.is_some() {
+            self.desired_tunnels.insert(service, true);
+            self.show_message("Connected (demo)", COLOR_GREEN);
+            return true;
+        }
+        let Some(gateway) = self.selected_gateway_cloned() else {
+            self.desired_tunnels.insert(service, false);
+            return true;
+        };
+        let Some(target) = gateway.targets.iter().find(|t| t.name == service).cloned() else {
+            self.desired_tunnels.insert(service, false);
+            return true;
+        };
+        let key = TunnelKey::new(&gateway.name, &target.name);
+        if let Err(err) = self.tunnels.start(
+            key,
+            &gateway,
+            TunnelSpec::Service {
+                target: Box::new(target),
+                otp: Some(code),
+            },
+            &self.paths,
+        ) {
+            self.desired_tunnels.insert(service, false);
+            self.set_error(err);
+        }
+        true
+    }
+
+    pub fn cancel_otp(&mut self) {
+        if let Some(service) = self.otp_prompt_service.take() {
+            self.desired_tunnels.insert(service, false);
         }
     }
 
@@ -825,7 +1097,7 @@ impl AppState {
             gw.targets
                 .iter()
                 .find(|t| &t.name == id)
-                .and_then(|t| t.local_port.map(|p| format!("127.0.0.1:{p}")))
+                .and_then(|t| t.display_local_address())
         };
         let Some(addr) = address else {
             self.show_message("No local port configured for this service", COLOR_MID);
@@ -951,8 +1223,19 @@ impl AppState {
             ui.set_form_socks_port(SharedString::from("1080"));
             ui.set_form_client_address(SharedString::from(&self.local_ip_cache));
         }
-        ui.set_new_svc_port(SharedString::from("22"));
-        ui.set_new_svc_local_port(SharedString::from(suggested_local_port(22).to_string()));
+        reset_service_form(ui);
+    }
+
+    pub fn apply_pending_ui_updates(&mut self, ui: &MainWindow) {
+        if !self.form_initialized {
+            self.populate_setup_forms(ui);
+        }
+        if self.pending_reset_service_form && !self.busy {
+            self.pending_reset_service_form = false;
+            if self.new_svc_error.is_empty() {
+                reset_service_form(ui);
+            }
+        }
     }
 
     pub fn sync_ui(&self, ui: &MainWindow) {
@@ -1123,10 +1406,25 @@ impl AppState {
         ui.set_relay_trunk_animated(link_up);
         ui.set_relay_has_browser(gw.and_then(|g| g.socks_port).is_some());
 
+        let otp_service_id = self.otp_prompt_service.as_deref().unwrap_or("");
+        let otp_bastion_host = gw
+            .and_then(|g| {
+                g.targets
+                    .iter()
+                    .find(|t| t.name == otp_service_id)
+                    .and_then(|t| t.via_bastion.as_ref())
+                    .map(|b| b.host.as_str())
+            })
+            .unwrap_or("");
+        ui.set_relay_otp_service_id(SharedString::from(otp_service_id));
+        ui.set_relay_otp_bastion_host(SharedString::from(otp_bastion_host));
+
         let mut items = Vec::new();
         if let Some(gateway) = gw {
             for target in &gateway.targets {
                 let unreachable = is_online && self.service_unreachable(&target.name);
+                let prompting_otp =
+                    self.otp_prompt_service.as_deref() == Some(target.name.as_str());
                 let tunnel_state = if self.demo.is_some() {
                     if self
                         .desired_tunnels
@@ -1144,7 +1442,12 @@ impl AppState {
                     self.tunnels
                         .state(&TunnelKey::new(&gateway.name, &target.name))
                 };
-                let on = matches!(tunnel_state, TunnelState::Running | TunnelState::Starting);
+                let waiting_auth = matches!(tunnel_state, TunnelState::WaitingForAuth);
+                let on = prompting_otp
+                    || matches!(
+                        tunnel_state,
+                        TunnelState::Running | TunnelState::Starting | TunnelState::WaitingForAuth
+                    );
                 let failed_detail = match &tunnel_state {
                     TunnelState::Failed(msg) => msg.clone(),
                     _ => String::new(),
@@ -1156,6 +1459,20 @@ impl AppState {
                         "the laptop cannot reach it".to_string(),
                         COLOR_PINK,
                     )
+                } else if prompting_otp {
+                    (
+                        ICON_KEY,
+                        COLOR_ORANGE,
+                        "enter code".to_string(),
+                        COLOR_ORANGE,
+                    )
+                } else if waiting_auth {
+                    (
+                        ICON_KEY,
+                        COLOR_ORANGE,
+                        "waiting for auth".to_string(),
+                        COLOR_ORANGE,
+                    )
                 } else if !link_up {
                     (ICON_SERVER, COLOR_OFF, service_tag(target.port), COLOR_DIM)
                 } else {
@@ -1166,25 +1483,41 @@ impl AppState {
                         COLOR_BLUE,
                     )
                 };
+                let subtitle = if let Some(bastion) = &target.via_bastion {
+                    format!("via {} -> {}:{}", bastion.host, target.host, target.port)
+                } else if target.map_host {
+                    format!(
+                        "{}:{} · {}",
+                        target.host,
+                        target.port,
+                        target.effective_bind_address()
+                    )
+                } else {
+                    format!("{}:{}", target.host, target.port)
+                };
+                let active_color = if prompting_otp || waiting_auth {
+                    COLOR_ORANGE
+                } else {
+                    COLOR_BLUE
+                };
                 items.push(RelayServiceItem {
                     id: SharedString::from(&target.name),
                     name: SharedString::from(&target.name),
                     tag: SharedString::from(tag),
                     tag_color,
-                    subtitle: SharedString::from(format!("{}:{}", target.host, target.port)),
-                    address: SharedString::from(
-                        target
-                            .local_port
-                            .map(|p| format!("127.0.0.1:{p}"))
-                            .unwrap_or_default(),
-                    ),
+                    subtitle: SharedString::from(subtitle),
+                    address: SharedString::from(target.display_local_address().unwrap_or_default()),
                     icon: SharedString::from(icon),
                     icon_color,
                     switch_on: on,
                     switch_enabled: link_up && !unreachable && target.local_port.is_some(),
-                    switch_color: COLOR_BLUE,
+                    switch_color: active_color,
                     branch_animated: link_up && on,
-                    branch_color: if link_up && on { COLOR_BLUE } else { COLOR_OFF },
+                    branch_color: if link_up && on {
+                        active_color
+                    } else {
+                        COLOR_OFF
+                    },
                     dimmed: !link_up,
                     failed_detail: SharedString::from(failed_detail),
                 });
@@ -1231,7 +1564,9 @@ impl AppState {
             }
         }
 
-        ui.set_relay_services(ModelRc::new(VecModel::from(items)));
+        sync_vec_model(&ui.get_relay_services(), items, |m| {
+            ui.set_relay_services(m)
+        });
         ui.set_relay_selected_index(self.relay_selected_index as i32);
     }
 
@@ -1603,6 +1938,19 @@ impl AppState {
                 }
             })
             .unwrap_or_else(|| "Add targets behind the laptop's VPN.".to_string());
+        let desired_hosts = desired_hosts_entries(&self.config);
+        let hosts_in_sync = self
+            .hosts_status
+            .as_ref()
+            .map(|s| s.in_sync)
+            .unwrap_or_else(|| desired_hosts.is_empty());
+        let hosts_current_count = self
+            .hosts_status
+            .as_ref()
+            .map(|s| s.current.len())
+            .unwrap_or(0);
+        let domains_done = !desired_hosts.is_empty() && hosts_in_sync;
+
         ui.set_setup_step_services(SetupStepSummary {
             title: SharedString::from("Services"),
             tag: SharedString::default(),
@@ -1611,6 +1959,46 @@ impl AppState {
             icon: SharedString::from(ICON_SERVER),
             icon_color: COLOR_BLUE,
             done: services_done,
+            rail_color: if services_done {
+                COLOR_GREEN
+            } else {
+                COLOR_OFF
+            },
+        });
+
+        let (domains_tag, domains_tag_color, domains_icon_color, domains_sub) = if !hosts_in_sync {
+            (
+                "sync needed",
+                COLOR_ORANGE,
+                COLOR_ORANGE,
+                format!(
+                    "{} domain(s) waiting to sync to Windows hosts.",
+                    desired_hosts.len()
+                ),
+            )
+        } else if !desired_hosts.is_empty() {
+            (
+                "synced",
+                COLOR_GREEN,
+                COLOR_GREEN,
+                format!("{} domain(s) active in Windows hosts.", desired_hosts.len()),
+            )
+        } else {
+            (
+                "",
+                COLOR_MID,
+                COLOR_DIM,
+                "Optional: map service domains in Windows hosts to connect by name.".to_string(),
+            )
+        };
+        ui.set_setup_step_domains(SetupStepSummary {
+            title: SharedString::from("Local domains"),
+            tag: SharedString::from(domains_tag),
+            tag_color: domains_tag_color,
+            subtitle: SharedString::from(domains_sub),
+            icon: SharedString::from(ICON_GLOBE),
+            icon_color: domains_icon_color,
+            done: domains_done,
             rail_color: COLOR_OFF,
         });
 
@@ -1634,26 +2022,46 @@ impl AppState {
         ui.set_form_client_address_error(SharedString::from(&self.form_client_address_error));
         ui.set_editing_service_index(self.editing_service_index.map(|i| i as i32).unwrap_or(-1));
         ui.set_new_svc_error(SharedString::from(&self.new_svc_error));
+        ui.set_form_hosts_in_sync(hosts_in_sync);
+        ui.set_form_hosts_current_count(hosts_current_count as i32);
+        let host_rows: Vec<SetupHostRow> = desired_hosts
+            .iter()
+            .map(|e| SetupHostRow {
+                ip: SharedString::from(&e.ip),
+                hostname: SharedString::from(&e.hostname),
+            })
+            .collect();
+        sync_vec_model(&ui.get_form_hosts_desired(), host_rows, |m| {
+            ui.set_form_hosts_desired(m)
+        });
         ui.set_form_reset_confirm(self.reset_confirm);
 
         let svc_rows: Vec<SetupServiceRow> = gw
             .map(|g| {
                 g.targets
                     .iter()
-                    .map(|t| SetupServiceRow {
-                        name: SharedString::from(&t.name),
-                        host: SharedString::from(&t.host),
-                        port: SharedString::from(t.port.to_string()),
-                        local_port: SharedString::from(
-                            t.local_port.map(|p| p.to_string()).unwrap_or_default(),
-                        ),
-                        user: SharedString::from(t.user.as_deref().unwrap_or("")),
-                        local_port_error: SharedString::default(),
+                    .map(|t| {
+                        let remote = if let Some(b) = &t.via_bastion {
+                            format!("via {} -> {}:{}", b.host, t.host, t.port)
+                        } else {
+                            format!("{}:{}", t.host, t.port)
+                        };
+                        SetupServiceRow {
+                            name: SharedString::from(&t.name),
+                            remote: SharedString::from(remote),
+                            local_display: SharedString::from(
+                                t.display_local_address().unwrap_or_default(),
+                            ),
+                            via_bastion: t.via_bastion.is_some(),
+                            map_host: t.map_host,
+                        }
                     })
                     .collect()
             })
             .unwrap_or_default();
-        ui.set_form_services(ModelRc::new(VecModel::from(svc_rows)));
+        sync_vec_model(&ui.get_form_services(), svc_rows, |m| {
+            ui.set_form_services(m)
+        });
     }
 }
 
@@ -1725,8 +2133,12 @@ pub fn wire_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         let ui_weak = ui.as_weak();
         ui.on_relay_toggle(move |id| {
             let mut s = st.borrow_mut();
+            let prev_otp = s.otp_prompt_service.clone();
             s.toggle_service(id.as_str());
             if let Some(win) = ui_weak.upgrade() {
+                if s.otp_prompt_service != prev_otp {
+                    win.set_relay_otp_code(SharedString::default());
+                }
                 s.sync_ui(&win);
             }
         });
@@ -1737,11 +2149,43 @@ pub fn wire_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         let ui_weak = ui.as_weak();
         ui.on_relay_toggle_selected(move || {
             let mut s = st.borrow_mut();
+            let prev_otp = s.otp_prompt_service.clone();
             let ids = s.relay_service_ids();
             if let Some(id) = ids.get(s.relay_selected_index).cloned() {
                 s.toggle_service(&id);
             }
             if let Some(win) = ui_weak.upgrade() {
+                if s.otp_prompt_service != prev_otp {
+                    win.set_relay_otp_code(SharedString::default());
+                }
+                s.sync_ui(&win);
+            }
+        });
+    }
+
+    {
+        let st = Rc::clone(state);
+        let ui_weak = ui.as_weak();
+        ui.on_relay_submit_otp(move || {
+            let Some(win) = ui_weak.upgrade() else {
+                return;
+            };
+            let code = win.get_relay_otp_code().to_string();
+            win.set_relay_otp_code(SharedString::default());
+            let mut s = st.borrow_mut();
+            s.submit_otp(&code);
+            s.sync_ui(&win);
+        });
+    }
+
+    {
+        let st = Rc::clone(state);
+        let ui_weak = ui.as_weak();
+        ui.on_relay_cancel_otp(move || {
+            let mut s = st.borrow_mut();
+            s.cancel_otp();
+            if let Some(win) = ui_weak.upgrade() {
+                win.set_relay_otp_code(SharedString::default());
                 s.sync_ui(&win);
             }
         });
@@ -2049,6 +2493,18 @@ pub fn wire_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
     }
 
     {
+        let ui_weak = ui.as_weak();
+        ui.on_setup_browse_bastion_key(move || {
+            let Some(win) = ui_weak.upgrade() else {
+                return;
+            };
+            if let Some(path) = rfd::FileDialog::new().pick_file() {
+                win.set_new_svc_bastion_key(SharedString::from(path.to_string_lossy().as_ref()));
+            }
+        });
+    }
+
+    {
         let st = Rc::clone(state);
         let ui_weak = ui.as_weak();
         ui.on_setup_add_service(move || {
@@ -2061,55 +2517,181 @@ pub fn wire_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             let port_str = win.get_new_svc_port().trim().to_string();
             let local_str = win.get_new_svc_local_port().trim().to_string();
             let user = win.get_new_svc_user().trim().to_string();
+            let map_host = win.get_new_svc_map_host();
+            let local_hostname_raw = win.get_new_svc_local_hostname().trim().to_string();
+            let via_bastion_enabled = win.get_new_svc_via_bastion();
+            let bastion_host = win.get_new_svc_bastion_host().trim().to_string();
+            let bastion_port_str = win.get_new_svc_bastion_port().trim().to_string();
+            let bastion_user = win.get_new_svc_bastion_user().trim().to_string();
+            let bastion_key = win.get_new_svc_bastion_key().trim().to_string();
+            let bastion_fwd_str = win.get_new_svc_bastion_fwd_port().trim().to_string();
+            let bastion_shell = win.get_new_svc_bastion_shell();
 
             if !valid_alias(&name) {
                 s.new_svc_error = "name must use lowercase letters, digits and hyphens".to_string();
                 s.sync_ui(&win);
                 return;
             }
-            if !valid_host(&host) || host.starts_with('-') {
+            if !valid_host(&host) {
                 s.new_svc_error = "invalid remote host".to_string();
                 s.sync_ui(&win);
                 return;
             }
-            if !port_str.parse::<u16>().ok().is_some_and(valid_port) {
+            let Ok(port) = port_str.parse::<u16>() else {
+                s.new_svc_error = "port must be 1-65535".to_string();
+                s.sync_ui(&win);
+                return;
+            };
+            if !valid_port(port) {
                 s.new_svc_error = "port must be 1-65535".to_string();
                 s.sync_ui(&win);
                 return;
             }
-            if !valid_optional_user(&user) || user.starts_with('-') {
+            if !valid_optional_user(&user) {
                 s.new_svc_error = "invalid user".to_string();
                 s.sync_ui(&win);
                 return;
             }
+
             let editing_idx = s.editing_service_index;
             let selected_gw = s.selected_gateway;
-            let used_ports: Vec<u16> = s
+
+            let local_hostname = if local_hostname_raw.is_empty() {
+                None
+            } else {
+                if !valid_hosts_domain(&local_hostname_raw) {
+                    s.new_svc_error =
+                        "local domain must be a valid domain name (not an IP or localhost)"
+                            .to_string();
+                    s.sync_ui(&win);
+                    return;
+                }
+                Some(local_hostname_raw)
+            };
+
+            let existing_bind = editing_idx.and_then(|idx| {
+                s.selected_gateway()
+                    .and_then(|g| g.targets.get(idx))
+                    .and_then(|t| t.bind_address.clone())
+            });
+
+            let bind_address = if map_host {
+                let effective_domain = local_hostname.as_deref().unwrap_or(&host);
+                if !valid_hosts_domain(effective_domain) {
+                    s.new_svc_error =
+                        "set a local domain name when mapping an IP address in hosts".to_string();
+                    s.sync_ui(&win);
+                    return;
+                }
+                let exclude = editing_idx.map(|ti| (selected_gw, ti));
+                let ip = existing_bind
+                    .filter(|ip| ip != "127.0.0.1")
+                    .unwrap_or_else(|| {
+                        allocate_loopback_address(&s.config, effective_domain, exclude)
+                    });
+                Some(ip)
+            } else {
+                None
+            };
+
+            let effective_bind = bind_address.as_deref().unwrap_or("127.0.0.1");
+            let used_endpoints: Vec<(String, u16)> = s
                 .config
                 .gateways
                 .iter()
                 .enumerate()
                 .flat_map(|(gi, g)| {
-                    g.socks_port.into_iter().chain(
-                        g.targets
-                            .iter()
-                            .enumerate()
-                            .filter(move |(ti, _)| !(gi == selected_gw && editing_idx == Some(*ti)))
-                            .filter_map(|(_, t)| t.local_port),
-                    )
+                    g.socks_port
+                        .into_iter()
+                        .map(|p| ("127.0.0.1".to_string(), p))
+                        .chain(
+                            g.targets
+                                .iter()
+                                .enumerate()
+                                .filter(move |(ti, _)| {
+                                    !(gi == selected_gw && editing_idx == Some(*ti))
+                                })
+                                .filter_map(|(_, t)| {
+                                    t.local_port
+                                        .map(|p| (t.effective_bind_address().to_string(), p))
+                                }),
+                        )
                 })
                 .collect();
-            if let Some(err) = local_port_error(&local_str, &used_ports) {
+            if let Some(err) = local_port_error(&local_str, effective_bind, &used_endpoints) {
                 s.new_svc_error = err.to_string();
                 s.sync_ui(&win);
                 return;
             }
+
+            let via_bastion = if via_bastion_enabled {
+                if !valid_host(&bastion_host) {
+                    s.new_svc_error = "invalid bastion host".to_string();
+                    s.sync_ui(&win);
+                    return;
+                }
+                let bastion_port = if bastion_port_str.is_empty() {
+                    22
+                } else {
+                    match bastion_port_str
+                        .parse::<u16>()
+                        .ok()
+                        .filter(|p| valid_port(*p))
+                    {
+                        Some(p) => p,
+                        None => {
+                            s.new_svc_error = "bastion port must be 1-65535".to_string();
+                            s.sync_ui(&win);
+                            return;
+                        }
+                    }
+                };
+                if !valid_required_user(&bastion_user) {
+                    s.new_svc_error = "bastion user is required".to_string();
+                    s.sync_ui(&win);
+                    return;
+                }
+                if bastion_key.is_empty() || bastion_key.chars().any(|c| c.is_control() || c == '"')
+                {
+                    s.new_svc_error = "bastion key path is required".to_string();
+                    s.sync_ui(&win);
+                    return;
+                }
+                let forward_port = if bastion_fwd_str.is_empty() {
+                    5433
+                } else {
+                    match bastion_fwd_str
+                        .parse::<u16>()
+                        .ok()
+                        .filter(|p| valid_socks_port(*p))
+                    {
+                        Some(p) => p,
+                        None => {
+                            s.new_svc_error = "bastion forward port must be 1024-65535".to_string();
+                            s.sync_ui(&win);
+                            return;
+                        }
+                    }
+                };
+                Some(ViaBastion {
+                    host: bastion_host,
+                    port: bastion_port,
+                    user: bastion_user,
+                    identity_file: bastion_key,
+                    forward_port,
+                    remote_bind_host: "127.0.0.1".to_string(),
+                    open_shell: bastion_shell,
+                })
+            } else {
+                None
+            };
+
             s.new_svc_error.clear();
 
             let target = Target {
                 name,
                 host,
-                port: port_str.parse().unwrap_or(22),
+                port,
                 user: if user.is_empty() { None } else { Some(user) },
                 identity_file: None,
                 local_port: if local_str.is_empty() {
@@ -2117,6 +2699,10 @@ pub fn wire_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                 } else {
                     local_str.parse().ok()
                 },
+                bind_address,
+                map_host,
+                local_hostname,
+                via_bastion,
             };
             let mut cfg = s.config.clone();
             if let Some(gw) = cfg.gateways.get_mut(s.selected_gateway) {
@@ -2126,14 +2712,9 @@ pub fn wire_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     gw.targets.push(target);
                 }
                 s.editing_service_index = None;
-                win.set_new_svc_name(SharedString::default());
-                win.set_new_svc_host(SharedString::default());
-                win.set_new_svc_port(SharedString::from("22"));
-                win.set_new_svc_local_port(SharedString::from(
-                    suggested_local_port(22).to_string(),
-                ));
-                win.set_new_svc_user(SharedString::default());
+                s.pending_reset_service_form = true;
                 s.start_command(Command::SaveConfig(cfg));
+                s.apply_pending_ui_updates(&win);
             } else {
                 s.new_svc_error = "Save the laptop step first.".to_string();
             }
@@ -2161,6 +2742,29 @@ pub fn wire_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
                     target.local_port.map(|p| p.to_string()).unwrap_or_default(),
                 ));
                 win.set_new_svc_user(SharedString::from(target.user.as_deref().unwrap_or("")));
+                win.set_new_svc_map_host(target.map_host);
+                win.set_new_svc_local_hostname(SharedString::from(
+                    target.local_hostname.as_deref().unwrap_or(""),
+                ));
+                if let Some(b) = &target.via_bastion {
+                    win.set_new_svc_via_bastion(true);
+                    win.set_new_svc_bastion_host(SharedString::from(&b.host));
+                    win.set_new_svc_bastion_port(SharedString::from(b.port.to_string()));
+                    win.set_new_svc_bastion_user(SharedString::from(&b.user));
+                    win.set_new_svc_bastion_key(SharedString::from(&b.identity_file));
+                    win.set_new_svc_bastion_fwd_port(SharedString::from(
+                        b.forward_port.to_string(),
+                    ));
+                    win.set_new_svc_bastion_shell(b.open_shell);
+                } else {
+                    win.set_new_svc_via_bastion(false);
+                    win.set_new_svc_bastion_host(SharedString::default());
+                    win.set_new_svc_bastion_port(SharedString::from("22"));
+                    win.set_new_svc_bastion_user(SharedString::default());
+                    win.set_new_svc_bastion_key(SharedString::default());
+                    win.set_new_svc_bastion_fwd_port(SharedString::from("5433"));
+                    win.set_new_svc_bastion_shell(false);
+                }
             }
             s.sync_ui(&win);
         });
@@ -2176,12 +2780,32 @@ pub fn wire_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
             let mut s = st.borrow_mut();
             s.editing_service_index = None;
             s.new_svc_error.clear();
-            win.set_new_svc_name(SharedString::default());
-            win.set_new_svc_host(SharedString::default());
-            win.set_new_svc_port(SharedString::from("22"));
-            win.set_new_svc_local_port(SharedString::from(suggested_local_port(22).to_string()));
-            win.set_new_svc_user(SharedString::default());
+            reset_service_form(&win);
             s.sync_ui(&win);
+        });
+    }
+
+    {
+        let st = Rc::clone(state);
+        let ui_weak = ui.as_weak();
+        ui.on_setup_sync_hosts(move || {
+            let mut s = st.borrow_mut();
+            s.start_command(Command::SyncHosts);
+            if let Some(win) = ui_weak.upgrade() {
+                s.sync_ui(&win);
+            }
+        });
+    }
+
+    {
+        let st = Rc::clone(state);
+        let ui_weak = ui.as_weak();
+        ui.on_setup_clear_hosts(move || {
+            let mut s = st.borrow_mut();
+            s.start_command(Command::ClearHosts);
+            if let Some(win) = ui_weak.upgrade() {
+                s.sync_ui(&win);
+            }
         });
     }
 
@@ -2252,11 +2876,13 @@ pub fn wire_callbacks(ui: &MainWindow, state: &Rc<RefCell<AppState>>) {
         let ui_weak = ui.as_weak();
         ui.on_escape_pressed(move || {
             let mut s = st.borrow_mut();
+            s.cancel_otp();
             s.shutdown_confirm = false;
             s.reset_confirm = false;
             s.editing_service_index = None;
             s.setup_open_step = None;
             if let Some(win) = ui_weak.upgrade() {
+                win.set_relay_otp_code(SharedString::default());
                 s.sync_ui(&win);
             }
         });
@@ -2344,6 +2970,10 @@ mod tests {
             user: None,
             identity_file: None,
             local_port,
+            bind_address: None,
+            map_host: false,
+            local_hostname: None,
+            via_bastion: None,
         }
     }
 
@@ -2593,5 +3223,231 @@ mod tests {
         assert!(state.advance_animation().is_none());
         state.tab = Tab::Setup;
         assert!(state.advance_animation().is_none());
+    }
+
+    #[test]
+    fn via_bastion_target_is_not_auto_started_by_poll_tunnels() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut target = target_with_port("postgres", Some(5432));
+        target.host = "192.0.2.50".to_string();
+        target.port = 5432;
+        target.bind_address = Some("127.0.10.2".to_string());
+        target.map_host = true;
+        target.local_hostname = Some("db.example.com".to_string());
+        target.via_bastion = Some(ViaBastion {
+            host: "bastion.example.com".to_string(),
+            port: 22,
+            user: "ops".to_string(),
+            identity_file: "~/.ssh/bastion_rsa".to_string(),
+            forward_port: 5433,
+            remote_bind_host: "127.0.0.1".to_string(),
+            open_shell: true,
+        });
+        assert_eq!(
+            target.display_local_address().as_deref(),
+            Some("db.example.com:5432")
+        );
+
+        let mut state = state_with_script(
+            &dir,
+            vec![target],
+            "while ($true) { Start-Sleep -Milliseconds 200 }\n",
+        );
+        state.desired_tunnels.insert("postgres".to_string(), true);
+        state.gateway_status = Some(test_status("Online", Some(1)));
+        state.poll_tunnels();
+        assert_eq!(
+            state
+                .tunnels
+                .state(&TunnelKey::new("hp-laptop", "postgres")),
+            TunnelState::Off
+        );
+        assert_eq!(state.desired_tunnels.get("postgres"), Some(&false));
+    }
+
+    #[test]
+    fn loopback_allocator_assigns_unique_ips_and_reuses_ip_for_same_hostname() {
+        let mut t1 = target_with_port("alfresco-dev", Some(443));
+        t1.host = "alfresco-dev.example.com".to_string();
+        t1.port = 443;
+        t1.bind_address = Some("127.0.10.1".to_string());
+        t1.map_host = true;
+
+        let config = Config {
+            schema_version: 1,
+            gateways: vec![Gateway {
+                name: "hp-laptop".to_string(),
+                host: "192.0.2.11".to_string(),
+                port: 22,
+                user: "dev".to_string(),
+                identity_file: "~/.ssh/key".to_string(),
+                socks_port: Some(1080),
+                vpn_adapter_pattern: None,
+                targets: vec![t1],
+            }],
+        };
+
+        assert_eq!(
+            allocate_loopback_address(&config, "alfresco-dev.example.com", None),
+            "127.0.10.1"
+        );
+        assert_eq!(
+            allocate_loopback_address(&config, "alfresco-qa.example.com", None),
+            "127.0.10.2"
+        );
+    }
+
+    #[test]
+    fn config_saved_updates_in_memory_config_and_reports_errors_inline() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_with_script(&dir, vec![], "");
+        state.busy = true;
+        state.setup_open_step = Some(SetupStep::Services);
+        state.pending_reset_service_form = true;
+
+        let mut updated = state.config.clone();
+        updated.gateways[0]
+            .targets
+            .push(target_with_port("records-db", Some(5433)));
+
+        state.apply_event(Event::ConfigSaved(Ok(Box::new(updated))));
+        assert!(!state.busy);
+        assert_eq!(state.config.gateways[0].targets.len(), 1);
+        assert_eq!(state.config.gateways[0].targets[0].name, "records-db");
+        assert!(state.new_svc_error.is_empty());
+
+        state.busy = true;
+        state.pending_reset_service_form = true;
+        state.apply_event(Event::ConfigSaved(Err("validation failed".to_string())));
+        assert!(!state.busy);
+        assert!(!state.pending_reset_service_form);
+        assert_eq!(state.new_svc_error, "validation failed");
+    }
+
+    fn headless_bastion_target(name: &str) -> Target {
+        let mut target = target_with_port(name, Some(5432));
+        target.host = "192.0.2.50".to_string();
+        target.port = 5432;
+        target.bind_address = Some("127.0.10.2".to_string());
+        target.via_bastion = Some(ViaBastion {
+            host: "bastion.example.com".to_string(),
+            port: 22,
+            user: "ops".to_string(),
+            identity_file: "~/.ssh/bastion_rsa".to_string(),
+            forward_port: 5433,
+            remote_bind_host: "127.0.0.1".to_string(),
+            open_shell: false,
+        });
+        target
+    }
+
+    #[test]
+    fn toggling_headless_via_bastion_opens_otp_prompt_without_spawning_ssh() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_with_script(
+            &dir,
+            vec![headless_bastion_target("records-db")],
+            "while ($true) { Start-Sleep -Milliseconds 200 }\n",
+        );
+        state.gateway_status = Some(test_status("Online", Some(1)));
+
+        state.toggle_service("records-db");
+        assert_eq!(state.otp_prompt_service.as_deref(), Some("records-db"));
+        assert_eq!(state.desired_tunnels.get("records-db"), Some(&true));
+        assert_eq!(
+            state
+                .tunnels
+                .state(&TunnelKey::new("hp-laptop", "records-db")),
+            TunnelState::Off
+        );
+
+        // Periodic polling must keep desired_tunnels intact while waiting for user input.
+        state.poll_tunnels();
+        assert_eq!(state.otp_prompt_service.as_deref(), Some("records-db"));
+        assert_eq!(state.desired_tunnels.get("records-db"), Some(&true));
+
+        // Submitting an empty code keeps the prompt open and reports an error.
+        assert!(!state.submit_otp("   "));
+        assert_eq!(state.otp_prompt_service.as_deref(), Some("records-db"));
+        assert!(state.footer_message.is_some());
+
+        // Submitting a non-empty code clears the prompt and starts the tunnel.
+        assert!(state.submit_otp(" 123456 "));
+        assert_eq!(state.otp_prompt_service, None);
+        assert_eq!(
+            state
+                .tunnels
+                .state(&TunnelKey::new("hp-laptop", "records-db")),
+            TunnelState::Starting
+        );
+    }
+
+    #[test]
+    fn canceling_otp_clears_prompt_and_resets_desired_tunnel() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_with_script(
+            &dir,
+            vec![headless_bastion_target("records-db")],
+            "while ($true) { Start-Sleep -Milliseconds 200 }\n",
+        );
+        state.gateway_status = Some(test_status("Online", Some(1)));
+
+        state.toggle_service("records-db");
+        assert_eq!(state.otp_prompt_service.as_deref(), Some("records-db"));
+        assert_eq!(state.desired_tunnels.get("records-db"), Some(&true));
+
+        state.cancel_otp();
+        assert_eq!(state.otp_prompt_service, None);
+        assert_eq!(state.desired_tunnels.get("records-db"), Some(&false));
+        assert_eq!(
+            state
+                .tunnels
+                .state(&TunnelKey::new("hp-laptop", "records-db")),
+            TunnelState::Off
+        );
+    }
+
+    #[test]
+    fn sync_vec_model_updates_existing_model_in_place_without_replacing_it() {
+        let mut model: ModelRc<i32> = ModelRc::default();
+        let mut replace_count = 0;
+
+        // First sync installs a VecModel because the default ModelRc is not a VecModel.
+        let current = model.clone();
+        sync_vec_model(&current, vec![1, 2], |m| {
+            replace_count += 1;
+            model = m;
+        });
+        assert_eq!(replace_count, 1);
+        let initial_ptr = model.as_any().downcast_ref::<VecModel<i32>>().unwrap() as *const _;
+
+        // Identical sync keeps the exact same VecModel instance.
+        let current = model.clone();
+        sync_vec_model(&current, vec![1, 2], |m| {
+            replace_count += 1;
+            model = m;
+        });
+        assert_eq!(replace_count, 1);
+
+        // Mutating, growing, and shrinking all happen in-place without replacing the ModelRc.
+        let current = model.clone();
+        sync_vec_model(&current, vec![1, 20, 30], |m| {
+            replace_count += 1;
+            model = m;
+        });
+        assert_eq!(replace_count, 1);
+        assert_eq!(
+            model.as_any().downcast_ref::<VecModel<i32>>().unwrap() as *const _,
+            initial_ptr
+        );
+        assert_eq!(model.iter().collect::<Vec<_>>(), vec![1, 20, 30]);
+
+        let current = model.clone();
+        sync_vec_model(&current, vec![9], |m| {
+            replace_count += 1;
+            model = m;
+        });
+        assert_eq!(replace_count, 1);
+        assert_eq!(model.iter().collect::<Vec<_>>(), vec![9]);
     }
 }

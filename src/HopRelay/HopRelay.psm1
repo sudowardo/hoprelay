@@ -13,5 +13,8 @@ Export-ModuleMember -Function @(
     'Invoke-HopRelayBundle',
     'Reset-HopRelayClient',
     'Invoke-HopRelayBridgeRequest',
-    'Stop-HopRelayGateway'
+    'Stop-HopRelayGateway',
+    'Get-HopRelayHostsStatus',
+    'Sync-HopRelayHostsFile',
+    'Clear-HopRelayHostsFile'
 )

@@ -39,8 +39,12 @@ pub fn screenshot_path() -> Option<String> {
     std::env::var("HOPRELAY_SCREENSHOT").ok()
 }
 
-pub fn setup_open_demo() -> bool {
-    std::env::var("HOPRELAY_DEMO_SETUP_OPEN").is_ok()
+pub fn setup_open_demo() -> Option<String> {
+    std::env::var("HOPRELAY_DEMO_SETUP_OPEN").ok()
+}
+
+pub fn otp_demo() -> bool {
+    std::env::var("HOPRELAY_DEMO_OTP").is_ok()
 }
 
 pub fn config() -> Config {
@@ -66,23 +70,43 @@ pub fn gateway() -> Gateway {
                 port: 22,
                 user: None,
                 identity_file: None,
-                local_port: Some(2222),
+                local_port: Some(22),
+                bind_address: Some("127.0.10.1".to_string()),
+                map_host: true,
+                local_hostname: None,
+                via_bastion: None,
             },
             Target {
                 name: "records-db".to_string(),
-                host: "db.example.com".to_string(),
+                host: "192.0.2.50".to_string(),
                 port: 5432,
-                user: None,
+                user: Some("migrator".to_string()),
                 identity_file: None,
                 local_port: Some(5432),
+                bind_address: Some("127.0.10.2".to_string()),
+                map_host: true,
+                local_hostname: Some("db.example.com".to_string()),
+                via_bastion: Some(crate::model::ViaBastion {
+                    host: "bastion.example.com".to_string(),
+                    port: 22,
+                    user: "ops".to_string(),
+                    identity_file: "~/.ssh/bastion_rsa".to_string(),
+                    forward_port: 5433,
+                    remote_bind_host: "127.0.0.1".to_string(),
+                    open_shell: false,
+                }),
             },
             Target {
                 name: "reports".to_string(),
-                host: "198.51.100.10".to_string(),
-                port: 8080,
+                host: "alfresco-dev.example.com".to_string(),
+                port: 443,
                 user: None,
                 identity_file: None,
-                local_port: Some(8080),
+                local_port: Some(443),
+                bind_address: Some("127.0.10.3".to_string()),
+                map_host: true,
+                local_hostname: None,
+                via_bastion: None,
             },
         ],
     }

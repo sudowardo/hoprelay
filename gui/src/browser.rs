@@ -38,6 +38,7 @@ pub fn browser_user_data_dir() -> PathBuf {
 pub fn browser_args(_executable: &Path, socks_port: u16, user_data_dir: &Path) -> Vec<String> {
     vec![
         format!("--proxy-server=socks5://127.0.0.1:{socks_port}"),
+        "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1".to_string(),
         format!("--user-data-dir={}", user_data_dir.to_string_lossy()),
     ]
 }
@@ -97,6 +98,7 @@ mod tests {
             browser_args(exe, 1080, data),
             vec![
                 "--proxy-server=socks5://127.0.0.1:1080".to_string(),
+                "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1".to_string(),
                 "--user-data-dir=D:\\sandbox\\browser".to_string(),
             ]
         );

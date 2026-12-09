@@ -14,24 +14,29 @@ export struct SetupStepSummary {
 
 export struct SetupServiceRow {
     name: string,
-    host: string,
-    port: string,
-    local-port: string,
-    user: string,
-    local-port-error: string,
+    remote: string,
+    local-display: string,
+    via-bastion: bool,
+    map-host: bool,
+}
+
+export struct SetupHostRow {
+    ip: string,
+    hostname: string,
 }
 
 export component SetupTab inherits HopScrollArea {
     in property <string> gateway-label;
     in property <string> headline-title;
     in property <int> selected-step: 0;
-    in property <int> open-step: -1; // -1 none, 0..4 step index
+    in property <int> open-step: -1; // -1 none, 0..5 step index
     in property <bool> busy: false;
 
     in property <SetupStepSummary> step-key;
     in property <SetupStepSummary> step-laptop;
     in property <SetupStepSummary> step-bundle;
     in property <SetupStepSummary> step-services;
+    in property <SetupStepSummary> step-domains;
     in property <SetupStepSummary> step-reset;
 
     // Form fields: Key
@@ -65,7 +70,21 @@ export component SetupTab inherits HopScrollArea {
     in-out property <string> new-svc-port;
     in-out property <string> new-svc-local-port;
     in-out property <string> new-svc-user;
+    in-out property <bool> new-svc-map-host: false;
+    in-out property <string> new-svc-local-hostname;
+    in-out property <bool> new-svc-via-bastion: false;
+    in-out property <string> new-svc-bastion-host;
+    in-out property <string> new-svc-bastion-port;
+    in-out property <string> new-svc-bastion-user;
+    in-out property <string> new-svc-bastion-key;
+    in-out property <string> new-svc-bastion-fwd-port;
+    in-out property <bool> new-svc-bastion-shell: false;
     in property <string> new-svc-error;
+
+    // Form fields: Local domains (Windows hosts)
+    in property <[SetupHostRow]> form-hosts-desired: [];
+    in property <int> form-hosts-current-count: 0;
+    in property <bool> form-hosts-in-sync: true;
 
     // Form fields: Reset
     in-out property <bool> form-reset-remove-keys: false;
@@ -77,10 +96,13 @@ export component SetupTab inherits HopScrollArea {
     callback save-laptop();
     callback browse-bundle-output();
     callback create-bundle();
+    callback browse-bastion-key();
     callback add-service();
     callback edit-service(int);
     callback cancel-edit-service();
     callback remove-service(int);
+    callback sync-hosts();
+    callback clear-hosts();
     callback request-reset();
     callback confirm-reset();
     callback cancel-reset();
@@ -500,6 +522,13 @@ export component SetupTab inherits HopScrollArea {
                 line-color: root.step-bundle.rail-color;
                 animated: false;
             }
+            DottedVLine {
+                x: 35px;
+                y: 35px;
+                height: max(0px, parent.height - 35px);
+                line-color: root.step-services.rail-color;
+                animated: false;
+            }
 
             VerticalLayout {
                 padding-left: 24px;
@@ -592,23 +621,25 @@ export component SetupTab inherits HopScrollArea {
                             font-weight: 500;
                             color: Theme.fg;
                             vertical-alignment: center;
-                            width: 110px;
+                            width: 106px;
+                            overflow: elide;
                         }
 
                         Text {
-                            text: svc.host + ":" + svc.port;
+                            text: svc.remote;
                             font-family: Theme.font-mono;
                             font-size: 12px;
                             color: Theme.mid;
                             vertical-alignment: center;
                             horizontal-stretch: 1;
+                            overflow: elide;
                         }
 
-                        if svc.local-port != "" : Text {
-                            text: "127.0.0.1:" + svc.local-port;
+                        if svc.local-display != "" : Text {
+                            text: svc.local-display;
                             font-family: Theme.font-mono;
                             font-size: 12px;
-                            color: Theme.blue;
+                            color: svc.map-host ? Theme.green : Theme.blue;
                             vertical-alignment: center;
                         }
 
@@ -629,11 +660,70 @@ export component SetupTab inherits HopScrollArea {
 
                     HorizontalLayout {
                         spacing: 8px;
-                        HopInput { width: 110px; label: "Name"; value <=> root.new-svc-name; placeholder: "bastion"; mono: true; }
-                        HopInput { horizontal-stretch: 1; label: "Remote host"; value <=> root.new-svc-host; placeholder: "bastion.example.com"; mono: true; }
-                        HopInput { width: 70px; label: "Port"; value <=> root.new-svc-port; placeholder: "22"; mono: true; }
-                        HopInput { width: 88px; label: "Local port"; value <=> root.new-svc-local-port; placeholder: "2222"; mono: true; }
-                        HopInput { width: 92px; label: "User"; value <=> root.new-svc-user; placeholder: "optional"; mono: true; }
+                        HopInput { width: 110px; label: "Name"; value <=> root.new-svc-name; placeholder: "alfresco-dev"; mono: true; }
+                        HopInput { horizontal-stretch: 1; label: root.new-svc-via-bastion ? "Destination host" : "Remote host"; value <=> root.new-svc-host; placeholder: root.new-svc-via-bastion ? "192.0.2.50" : "alfresco.example.com"; mono: true; }
+                        HopInput { width: 68px; label: "Port"; value <=> root.new-svc-port; placeholder: "443"; mono: true; }
+                        HopInput { width: 84px; label: "Local port"; value <=> root.new-svc-local-port; placeholder: "443"; mono: true; }
+                        HopInput { width: 92px; label: root.new-svc-via-bastion ? "Dest user" : "User"; value <=> root.new-svc-user; placeholder: "optional"; mono: true; }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 18px;
+                        alignment: start;
+
+                        HopCheckbox {
+                            checked <=> root.new-svc-map-host;
+                            label: "Use real domain (Windows hosts)";
+                        }
+
+                        HopCheckbox {
+                            checked <=> root.new-svc-via-bastion;
+                            label: "Via bastion (2-hop SSH + MFA)";
+                        }
+                    }
+
+                    if root.new-svc-map-host : HorizontalLayout {
+                        spacing: 10px;
+                        HopInput {
+                            horizontal-stretch: 1;
+                            label: "Local domain (optional, defaults to remote host)";
+                            value <=> root.new-svc-local-hostname;
+                            placeholder: "e.g. migration-db.example.com";
+                            mono: true;
+                        }
+                    }
+
+                    if root.new-svc-via-bastion : VerticalLayout {
+                        spacing: 8px;
+                        padding-top: 2px;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            HopInput { horizontal-stretch: 1; label: "Bastion host"; value <=> root.new-svc-bastion-host; placeholder: "bastion.example.com"; mono: true; }
+                            HopInput { width: 68px; label: "Port"; value <=> root.new-svc-bastion-port; placeholder: "22"; mono: true; }
+                            HopInput { width: 110px; label: "Bastion user"; value <=> root.new-svc-bastion-user; placeholder: "ops"; mono: true; }
+                            HopInput { width: 96px; label: "Bastion fwd"; value <=> root.new-svc-bastion-fwd-port; placeholder: "5433"; mono: true; }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            HopInput { horizontal-stretch: 1; label: "Bastion key on this PC"; value <=> root.new-svc-bastion-key; placeholder: "~/.ssh/bastion_rsa"; mono: true; }
+                            VerticalLayout {
+                                alignment: end;
+                                padding-bottom: 1px;
+                                HopButton {
+                                    label: "Browse";
+                                    accent: Theme.mid;
+                                    enabled: !root.busy;
+                                    clicked => { root.browse-bastion-key(); }
+                                }
+                            }
+                        }
+
+                        HopCheckbox {
+                            checked <=> root.new-svc-bastion-shell;
+                            label: "Also open interactive shell on destination server";
+                        }
                     }
 
                     if root.new-svc-error != "" : Text {
@@ -641,6 +731,7 @@ export component SetupTab inherits HopScrollArea {
                         font-family: Theme.font-sans;
                         font-size: 12px;
                         color: Theme.pink;
+                        wrap: word-wrap;
                     }
 
                     HorizontalLayout {
@@ -663,6 +754,159 @@ export component SetupTab inherits HopScrollArea {
             }
         }
 
+        // Step 4: Local domains (Windows hosts)
+        Rectangle {
+            background: root.selected-step == 4 ? Theme.sel : transparent;
+
+            if root.open-step != 3 : DottedVLine {
+                x: 35px;
+                y: 3px;
+                height: 4px;
+                line-color: root.step-services.rail-color;
+                animated: false;
+            }
+
+            VerticalLayout {
+                padding-left: 24px;
+                padding-right: 24px;
+
+                Rectangle {
+                    height: 56px;
+                    background: transparent;
+
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.select-step(4);
+                            root.toggle-step(4);
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-top: 9px;
+                        padding-bottom: 9px;
+                        spacing: 12px;
+
+                        VerticalLayout {
+                            alignment: start;
+                            padding-top: 2px;
+                            IconGlyph {
+                                width: 24px;
+                                glyph: root.step-domains.icon;
+                                size: 18px;
+                                icon-color: root.step-domains.icon-color;
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 3px;
+
+                            HorizontalLayout {
+                                spacing: 9px;
+                                alignment: start;
+                                Text {
+                                    text: root.step-domains.title;
+                                    font-family: Theme.font-sans;
+                                    font-size: 15px;
+                                    font-weight: 500;
+                                    color: Theme.fg;
+                                }
+                                if root.step-domains.tag != "" : Text {
+                                    text: root.step-domains.tag;
+                                    font-family: Theme.font-sans;
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    color: root.step-domains.tag-color;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            Text {
+                                text: root.step-domains.subtitle;
+                                font-family: Theme.font-sans;
+                                font-size: 12.5px;
+                                color: Theme.mid;
+                            }
+                        }
+
+                        if root.step-domains.done : VerticalLayout {
+                            alignment: center;
+                            IconGlyph {
+                                glyph: Theme.icon-check;
+                                size: 16px;
+                                icon-color: Theme.green;
+                            }
+                        }
+                    }
+                }
+
+                if root.open-step == 4 : VerticalLayout {
+                    padding-left: 36px;
+                    padding-bottom: 14px;
+                    spacing: 10px;
+
+                    Text {
+                        text: "Managed inside # BEGIN HopRelay managed hosts in C:\\Windows\\System32\\drivers\\etc\\hosts. Existing entries are never touched.";
+                        font-family: Theme.font-sans;
+                        font-size: 12px;
+                        color: Theme.mid;
+                        wrap: word-wrap;
+                    }
+
+                    for entry in root.form-hosts-desired : HorizontalLayout {
+                        spacing: 12px;
+                        height: 20px;
+
+                        Text {
+                            text: entry.ip;
+                            font-family: Theme.font-mono;
+                            font-size: 12px;
+                            color: Theme.blue;
+                            width: 96px;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            text: entry.hostname;
+                            font-family: Theme.font-mono;
+                            font-size: 12px;
+                            color: Theme.fg;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if root.form-hosts-desired.length == 0 : Text {
+                        text: "No services have 'Use real domain' enabled yet.";
+                        font-family: Theme.font-sans;
+                        font-size: 12px;
+                        color: Theme.dim;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+
+                        if root.form-hosts-desired.length > 0 || !root.form-hosts-in-sync : HopButton {
+                            label: "Sync hosts (Admin)";
+                            icon: Theme.icon-globe;
+                            accent: root.form-hosts-in-sync ? Theme.green : Theme.orange;
+                            enabled: !root.busy;
+                            clicked => { root.sync-hosts(); }
+                        }
+
+                        if root.form-hosts-current-count > 0 : HopButton {
+                            label: "Clear hosts (Admin)";
+                            icon: Theme.icon-trash;
+                            accent: Theme.pink;
+                            enabled: !root.busy;
+                            clicked => { root.clear-hosts(); }
+                        }
+                    }
+                }
+            }
+        }
+
         // Hairline separator before Reset
         HorizontalLayout {
             padding-left: 24px;
@@ -675,9 +919,9 @@ export component SetupTab inherits HopScrollArea {
             }
         }
 
-        // Step 4: Reset this PC
+        // Step 5: Reset this PC
         Rectangle {
-            background: root.selected-step == 4 ? Theme.sel : transparent;
+            background: root.selected-step == 5 ? Theme.sel : transparent;
 
             VerticalLayout {
                 padding-left: 24px;
@@ -690,8 +934,8 @@ export component SetupTab inherits HopScrollArea {
                     TouchArea {
                         mouse-cursor: pointer;
                         clicked => {
-                            root.select-step(4);
-                            root.toggle-step(4);
+                            root.select-step(5);
+                            root.toggle-step(5);
                         }
                     }
 
@@ -733,7 +977,7 @@ export component SetupTab inherits HopScrollArea {
                     }
                 }
 
-                if root.open-step == 4 : VerticalLayout {
+                if root.open-step == 5 : VerticalLayout {
                     padding-left: 36px;
                     padding-bottom: 14px;
                     spacing: 10px;

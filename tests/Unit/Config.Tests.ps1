@@ -163,5 +163,71 @@ InModuleScope HopRelay {
             Write-ConfigObject @{ schemaVersion=1; gateways=@(@{ name='lab-gw'; host='192.0.2.11'; user='EXAMPLE\alice'; identityFile='~/.ssh/key'; targets=@(@{ name='bastion'; host='bastion.example.com'; identityFile='~/.ssh/bad"key' }) }) }
             { Import-HrConfig -Path $script:configPath } | Should -Throw "*Invalid identityFile for target 'bastion'*"
         }
+
+        It 'allows low localPort on dedicated 127.0.10.x loopback and separates port namespaces per bindAddress' {
+            $t1 = @{ name='alfresco-dev'; host='alfresco-dev.example.com'; port=443; localPort=443; bindAddress='127.0.10.1'; mapHost=$true }
+            $t2 = @{ name='alfresco-qa'; host='alfresco-qa.example.com'; port=443; localPort=443; bindAddress='127.0.10.2'; mapHost=$true }
+            Write-ConfigObject @{ schemaVersion=1; gateways=@(@{ name='lab-gw'; host='192.0.2.11'; user='EXAMPLE\alice'; identityFile='~/.ssh/key'; targets=@($t1, $t2) }) }
+            $loaded = @(Import-HrConfig -Path $script:configPath)[0]
+            $loaded.targets.Count | Should -Be 2
+            $loaded.targets[0].bindAddress | Should -Be '127.0.10.1'
+            $loaded.targets[0].localPort | Should -Be 443
+            $loaded.targets[0].mapHost | Should -BeTrue
+            $loaded.targets[1].bindAddress | Should -Be '127.0.10.2'
+        }
+
+        It 'rejects non-loopback bindAddress, duplicate (bindAddress, localPort), and invalid mapHost hostnames' {
+            $badBind = @{ name='svc'; host='svc.example.com'; port=443; localPort=443; bindAddress='192.0.2.50' }
+            Write-ConfigObject @{ schemaVersion=1; gateways=@(@{ name='lab-gw'; host='192.0.2.11'; user='EXAMPLE\alice'; identityFile='~/.ssh/key'; targets=@($badBind) }) }
+            { Import-HrConfig -Path $script:configPath } | Should -Throw '*Invalid bindAddress*'
+
+            $dup1 = @{ name='svc-a'; host='a.example.com'; port=443; localPort=443; bindAddress='127.0.10.1' }
+            $dup2 = @{ name='svc-b'; host='b.example.com'; port=443; localPort=443; bindAddress='127.0.10.1' }
+            Write-ConfigObject @{ schemaVersion=1; gateways=@(@{ name='lab-gw'; host='192.0.2.11'; user='EXAMPLE\alice'; identityFile='~/.ssh/key'; targets=@($dup1, $dup2) }) }
+            { Import-HrConfig -Path $script:configPath } | Should -Throw '*Duplicate local endpoint 127.0.10.1:443*'
+
+            $ipMap = @{ name='db'; host='192.0.2.50'; port=5432; localPort=5432; bindAddress='127.0.10.3'; mapHost=$true }
+            Write-ConfigObject @{ schemaVersion=1; gateways=@(@{ name='lab-gw'; host='192.0.2.11'; user='EXAMPLE\alice'; identityFile='~/.ssh/key'; targets=@($ipMap) }) }
+            { Import-HrConfig -Path $script:configPath } | Should -Throw '*Cannot map host*localHostname*'
+
+            $lhMap = @{ name='db'; host='192.0.2.50'; port=5432; localPort=5432; bindAddress='127.0.10.3'; mapHost=$true; localHostname='localhost' }
+            Write-ConfigObject @{ schemaVersion=1; gateways=@(@{ name='lab-gw'; host='192.0.2.11'; user='EXAMPLE\alice'; identityFile='~/.ssh/key'; targets=@($lhMap) }) }
+            { Import-HrConfig -Path $script:configPath } | Should -Throw '*Invalid localHostname*'
+        }
+
+        It 'validates viaBastion targets and probes the bastion endpoint in remote status scripts' {
+            $t = @{
+                name = 'postgres'
+                host = '192.0.2.50'
+                port = 5432
+                user = 'migrator'
+                localPort = 5432
+                bindAddress = '127.0.10.4'
+                mapHost = $true
+                localHostname = 'migration-db.example.com'
+                viaBastion = @{
+                    host = 'bastion.example.com'
+                    port = 22
+                    user = 'ops'
+                    identityFile = '~/.ssh/bastion_rsa'
+                    forwardPort = 5433
+                    remoteBindHost = '127.0.0.1'
+                    openShell = $true
+                }
+            }
+            Write-ConfigObject @{ schemaVersion=1; gateways=@(@{ name='lab-gw'; host='192.0.2.11'; user='EXAMPLE\alice'; identityFile='~/.ssh/key'; targets=@($t) }) }
+            $loaded = @(Import-HrConfig -Path $script:configPath)[0]
+            $loaded.targets[0].viaBastion.host | Should -Be 'bastion.example.com'
+            $loaded.targets[0].viaBastion.forwardPort | Should -Be 5433
+            $loaded.targets[0].viaBastion.openShell | Should -BeTrue
+
+            $statusScript = Get-HrStatusRemoteScript -Targets $loaded.targets -Quick
+            $statusScript | Should -Match "host = 'bastion\.example\.com'; port = 22"
+            $statusScript | Should -Not -Match "host = '192\.0\.2\.50'"
+
+            $badBastion = @{ name='postgres'; host='192.0.2.50'; port=5432; viaBastion=@{ host='-evil'; user='ops'; identityFile='~/.ssh/key' } }
+            Write-ConfigObject @{ schemaVersion=1; gateways=@(@{ name='lab-gw'; host='192.0.2.11'; user='EXAMPLE\alice'; identityFile='~/.ssh/key'; targets=@($badBastion) }) }
+            { Import-HrConfig -Path $script:configPath } | Should -Throw '*Invalid viaBastion.host*'
+        }
     }
 }

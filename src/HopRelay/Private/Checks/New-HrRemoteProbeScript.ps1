@@ -23,9 +23,14 @@ function New-HrRemoteProbeScript {
     $targetLiterals = @(
         foreach ($target in @($Targets)) {
             $nameLiteral = & $escapeSingleQuoted ([string]$target.name)
-            $hostLiteral = & $escapeSingleQuoted ([string]$target.host)
-            $portValue = [int]$target.port
-            "[ordered]@{ name = $nameLiteral; host = $hostLiteral; port = $portValue }"
+            $probeHost = [string]$target.host
+            $probePort = [int]$target.port
+            if ((@($target.PSObject.Properties.Name) -contains 'viaBastion') -and $null -ne $target.viaBastion) {
+                $probeHost = [string]$target.viaBastion.host
+                $probePort = if ($null -ne $target.viaBastion.port) { [int]$target.viaBastion.port } else { 22 }
+            }
+            $hostLiteral = & $escapeSingleQuoted $probeHost
+            "[ordered]@{ name = $nameLiteral; host = $hostLiteral; port = $probePort }"
         }
     )
     $targetsArrayLiteral = '@(' + ($targetLiterals -join ', ') + ')'

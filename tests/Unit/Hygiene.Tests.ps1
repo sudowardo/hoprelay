@@ -38,7 +38,7 @@ Describe 'repository hygiene' {
 
     It 'contains only documentation/example IP literals' {
         $script:files.Count | Should -BeGreaterThan 0
-        $allowedPattern = '^(127\.0\.0\.1|0\.0\.0\.0|192\.0\.2\.\d{1,3}|198\.51\.100\.\d{1,3}|203\.0\.113\.\d{1,3})$'
+        $allowedPattern = '^(127\.\d{1,3}\.\d{1,3}\.\d{1,3}|0\.0\.0\.0|192\.0\.2\.\d{1,3}|198\.51\.100\.\d{1,3}|203\.0\.113\.\d{1,3})$'
         foreach ($file in $script:files) {
             if ($file.Name -eq 'Cargo.lock') { continue }
             $text = [IO.File]::ReadAllText($file.FullName)

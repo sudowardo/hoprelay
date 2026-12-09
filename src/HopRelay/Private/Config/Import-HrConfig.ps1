@@ -35,10 +35,12 @@ function Import-HrConfig {
     }
 
     $allowedGateway = @('name','host','port','user','identityFile','socksPort','vpnAdapterPattern','targets')
-    $allowedTarget = @('name','host','port','user','identityFile','localPort')
+    $allowedTarget = @('name','host','port','user','identityFile','localPort','bindAddress','mapHost','localHostname','viaBastion')
+    $allowedBastion = @('host','port','user','identityFile','forwardPort','remoteBindHost','openShell')
     $aliases = @{}
-    # socksPort and localPort all bind 127.0.0.1 on the client, so they share one namespace across the whole config.
-    $localPorts = @{}
+    # Local endpoints share (bindAddress, port) across the whole config; socksPort always binds 127.0.0.1.
+    $localEndpoints = @{}
+    $mappedHostnames = @{}
     $result = @()
     $index = 0
     foreach ($gateway in $gateways) {
@@ -58,8 +60,9 @@ function Import-HrConfig {
             }
             else {
                 $socksPort = [int]$gateway.socksPort
-                if ($localPorts.ContainsKey($socksPort)) { $errors.Add("Duplicate local port $socksPort.") }
-                else { $localPorts[$socksPort] = $true }
+                $socksEndpoint = "127.0.0.1:$socksPort"
+                if ($localEndpoints.ContainsKey($socksEndpoint)) { $errors.Add("Duplicate local port $socksPort.") }
+                else { $localEndpoints[$socksEndpoint] = $true }
             }
         }
         if ($null -ne $gateway.vpnAdapterPattern -and -not (Test-HrVpnAdapterPattern -Value $gateway.vpnAdapterPattern)) {
@@ -87,18 +90,148 @@ function Import-HrConfig {
                     }
                     $tlabel = if (Test-HrConfigString -Value $target.name) { "target '$($target.name)'" } else { $defaultTargetLabel }
                     $tport = Get-HrValidatedHostPort -Entry $target -Label $tlabel -AllowedProperties $allowedTarget -Aliases $aliases -ValidationErrors $errors
+
+                    $bindAddress = $null
+                    $effectiveBindAddress = '127.0.0.1'
+                    if ($null -ne $target.bindAddress) {
+                        if (-not (Test-HrLoopbackAddress -Value $target.bindAddress)) {
+                            $errors.Add("Invalid bindAddress for $tlabel; expected an IPv4 loopback address in 127.0.0.1-127.255.255.254.")
+                        }
+                        else {
+                            $bindAddress = [string]$target.bindAddress
+                            $effectiveBindAddress = $bindAddress
+                        }
+                    }
+
                     $localPort = $null
                     if ($null -ne $target.localPort) {
-                        if (-not (Test-HrPortValue -Value $target.localPort -Min 1024 -Max 65535)) {
-                            $errors.Add("Invalid localPort for $tlabel; expected an integer from 1024 through 65535.")
+                        $minLocalPort = if ($effectiveBindAddress -eq '127.0.0.1') { 1024 } else { 1 }
+                        if (-not (Test-HrPortValue -Value $target.localPort -Min $minLocalPort -Max 65535)) {
+                            $errors.Add("Invalid localPort for $tlabel; expected an integer from $minLocalPort through 65535.")
                         }
                         else {
                             $localPort = [int]$target.localPort
-                            if ($localPorts.ContainsKey($localPort)) { $errors.Add("Duplicate local port $localPort.") }
-                            else { $localPorts[$localPort] = $true }
+                            $endpointKey = "${effectiveBindAddress}:$localPort"
+                            if ($localEndpoints.ContainsKey($endpointKey)) {
+                                if ($effectiveBindAddress -eq '127.0.0.1') {
+                                    $errors.Add("Duplicate local port $localPort.")
+                                }
+                                else {
+                                    $errors.Add("Duplicate local endpoint $endpointKey.")
+                                }
+                            }
+                            else {
+                                $localEndpoints[$endpointKey] = $true
+                            }
                         }
                     }
-                    $targets += [pscustomobject]@{
+
+                    $mapHost = $false
+                    if ($null -ne $target.mapHost) {
+                        if ($target.mapHost -isnot [bool]) {
+                            $errors.Add("Invalid mapHost for $tlabel; expected a boolean.")
+                        }
+                        else {
+                            $mapHost = [bool]$target.mapHost
+                        }
+                    }
+
+                    $localHostname = $null
+                    if ($null -ne $target.localHostname) {
+                        if (-not (Test-HrHostsDomain -Value $target.localHostname)) {
+                            $errors.Add("Invalid localHostname for $tlabel; expected a valid hostname (not an IP address or localhost).")
+                        }
+                        else {
+                            $localHostname = [string]$target.localHostname
+                        }
+                    }
+
+                    if ($mapHost) {
+                        $effectiveHostname = if ($null -ne $localHostname) { $localHostname } else { [string]$target.host }
+                        if (-not (Test-HrHostsDomain -Value $effectiveHostname)) {
+                            $errors.Add("Cannot map host for $tlabel; set localHostname to a valid domain name when host is an IP address.")
+                        }
+                        else {
+                            $hostKey = $effectiveHostname.ToLowerInvariant()
+                            if ($mappedHostnames.ContainsKey($hostKey) -and $mappedHostnames[$hostKey] -ne $effectiveBindAddress) {
+                                $errors.Add("Conflicting bindAddress for mapped host '$effectiveHostname'.")
+                            }
+                            else {
+                                $mappedHostnames[$hostKey] = $effectiveBindAddress
+                            }
+                        }
+                    }
+
+                    $viaBastion = $null
+                    if ($null -ne $target.viaBastion) {
+                        if (-not (Test-HrJsonObject -Value $target.viaBastion)) {
+                            $errors.Add("viaBastion for $tlabel must be a JSON object.")
+                        }
+                        else {
+                            $b = $target.viaBastion
+                            foreach ($bp in $b.PSObject.Properties.Name) {
+                                if ($allowedBastion -notcontains $bp) {
+                                    $errors.Add("Unknown property '$bp' on viaBastion of $tlabel.")
+                                }
+                            }
+                            if (-not (Test-HrHostValue -Value $b.host)) {
+                                $errors.Add("Invalid viaBastion.host for $tlabel; host is required, cannot contain whitespace or control characters, and cannot start with '-'.")
+                            }
+                            $bPort = 22
+                            if ($null -ne $b.port) {
+                                if (-not (Test-HrPortValue -Value $b.port -Min 1 -Max 65535)) {
+                                    $errors.Add("Invalid viaBastion.port for $tlabel; expected an integer from 1 through 65535.")
+                                }
+                                else {
+                                    $bPort = [int]$b.port
+                                }
+                            }
+                            if (-not (Test-HrUserValue -Value $b.user)) {
+                                $errors.Add("Invalid viaBastion.user for $tlabel; user is required, cannot contain whitespace or control characters, and cannot start with '-'.")
+                            }
+                            if (-not (Test-HrIdentityFileValue -Value $b.identityFile)) {
+                                $errors.Add("Invalid viaBastion.identityFile for $tlabel; identityFile is required and cannot contain control characters or double quotes.")
+                            }
+                            $bForwardPort = 5433
+                            if ($null -ne $b.forwardPort) {
+                                if (-not (Test-HrPortValue -Value $b.forwardPort -Min 1024 -Max 65535)) {
+                                    $errors.Add("Invalid viaBastion.forwardPort for $tlabel; expected an integer from 1024 through 65535.")
+                                }
+                                else {
+                                    $bForwardPort = [int]$b.forwardPort
+                                }
+                            }
+                            $bRemoteBindHost = '127.0.0.1'
+                            if ($null -ne $b.remoteBindHost) {
+                                if (-not (Test-HrHostValue -Value $b.remoteBindHost)) {
+                                    $errors.Add("Invalid viaBastion.remoteBindHost for $tlabel.")
+                                }
+                                else {
+                                    $bRemoteBindHost = [string]$b.remoteBindHost
+                                }
+                            }
+                            $bOpenShell = $false
+                            if ($null -ne $b.openShell) {
+                                if ($b.openShell -isnot [bool]) {
+                                    $errors.Add("Invalid viaBastion.openShell for $tlabel; expected a boolean.")
+                                }
+                                else {
+                                    $bOpenShell = [bool]$b.openShell
+                                }
+                            }
+                            $viaBastion = [pscustomobject]@{
+                                host = [string]$b.host
+                                port = $bPort
+                                user = [string]$b.user
+                                identityFile = [string]$b.identityFile
+                                forwardPort = $bForwardPort
+                                remoteBindHost = $bRemoteBindHost
+                                openShell = $bOpenShell
+                            }
+                        }
+                    }
+
+                    $targetObj = [ordered]@{
                         name = [string]$target.name
                         host = [string]$target.host
                         port = $tport
@@ -106,6 +239,11 @@ function Import-HrConfig {
                         identityFile = if ($null -eq $target.identityFile) { $null } else { [string]$target.identityFile }
                         localPort = $localPort
                     }
+                    if ($null -ne $bindAddress) { $targetObj['bindAddress'] = $bindAddress }
+                    if ($mapHost) { $targetObj['mapHost'] = $true }
+                    if ($null -ne $localHostname) { $targetObj['localHostname'] = $localHostname }
+                    if ($null -ne $viaBastion) { $targetObj['viaBastion'] = $viaBastion }
+                    $targets += [pscustomobject]$targetObj
                 }
             }
         }

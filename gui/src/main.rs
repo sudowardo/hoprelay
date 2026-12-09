@@ -3,6 +3,7 @@
 slint::include_modules!();
 
 mod app;
+mod askpass;
 mod bridge;
 mod browser;
 mod demo;
@@ -13,6 +14,8 @@ mod model;
 mod module_files;
 mod net;
 mod paths;
+#[cfg(windows)]
+mod single_instance;
 mod tab_setup;
 mod tray;
 mod tunnels;
@@ -27,10 +30,32 @@ use std::sync::Arc;
 use std::time::Duration;
 
 fn main() -> Result<(), slint::PlatformError> {
+    if std::env::var(askpass::ENV_ASKPASS_MODE).as_deref() == Ok("1") {
+        std::process::exit(askpass::run_askpass_client());
+    }
+
+    let is_demo = demo::DemoState::from_env().is_some();
+
+    #[cfg(windows)]
+    let wake_requested = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    #[cfg(windows)]
+    let _instance_guard = if is_demo {
+        None
+    } else {
+        let wake_flag = Arc::clone(&wake_requested);
+        let Some(guard) = single_instance::SingleInstance::acquire_default(move || {
+            wake_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = slint::invoke_from_event_loop(|| {});
+        }) else {
+            return Ok(());
+        };
+        Some(guard)
+    };
+
     let ui = MainWindow::new()?;
     let paths = AppPaths::from_env();
 
-    let (worker, poll_worker) = if demo::DemoState::from_env().is_some() {
+    let (worker, poll_worker) = if is_demo {
         (None, None)
     } else {
         let psd1 =
@@ -86,13 +111,21 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let state_tick = Rc::clone(&state);
         let ui_weak = ui.as_weak();
+        #[cfg(windows)]
+        let wake_flag = Arc::clone(&wake_requested);
         tick_timer.start(
             slint::TimerMode::Repeated,
             Duration::from_millis(200),
             move || {
                 if let Some(win) = ui_weak.upgrade() {
                     let mut s = state_tick.borrow_mut();
+                    #[cfg(windows)]
+                    if wake_flag.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                        s.mark_tray_visible();
+                        let _ = win.show();
+                    }
                     s.tick();
+                    s.apply_pending_ui_updates(&win);
                     s.sync_ui(&win);
                 }
             },

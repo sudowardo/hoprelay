@@ -183,7 +183,13 @@ __VPN_LINE__
     }
     $targetLiterals = @(foreach ($target in @($Targets)) {
         if ($null -eq $target) { continue }
-        "@{ name = $(& $quote ([string]$target.name)); host = $(& $quote ([string]$target.host)); port = $([int]$target.port) }"
+        $probeHost = [string]$target.host
+        $probePort = [int]$target.port
+        if ((@($target.PSObject.Properties.Name) -contains 'viaBastion') -and $null -ne $target.viaBastion) {
+            $probeHost = [string]$target.viaBastion.host
+            $probePort = if ($null -ne $target.viaBastion.port) { [int]$target.viaBastion.port } else { 22 }
+        }
+        "@{ name = $(& $quote ([string]$target.name)); host = $(& $quote $probeHost); port = $probePort }"
     })
     $replacements = @{
         VPN_LINE = $vpnLine

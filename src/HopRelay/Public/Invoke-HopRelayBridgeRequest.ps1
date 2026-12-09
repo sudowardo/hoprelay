@@ -149,6 +149,41 @@ function Invoke-HopRelayBridgeRequest {
                 $stop = Stop-HopRelayGateway @stopParams
                 $data = [pscustomobject]@{ gateway = $stop.Gateway; requested = $stop.Requested }
             }
+            'GetHostsStatus' {
+                $hostsParams = @{}
+                if ($hasConfigPath) { $hostsParams['ConfigPath'] = $configPath }
+                if (& $hasParam 'hostsPath') { $hostsParams['HostsPath'] = [string]$params.hostsPath }
+                $st = Get-HopRelayHostsStatus @hostsParams
+                $data = [pscustomobject]@{
+                    hostsPath = $st.HostsPath
+                    inSync = [bool]$st.InSync
+                    desired = @($st.Desired)
+                    current = @($st.Current)
+                }
+            }
+            'SyncHosts' {
+                $hostsParams = @{ Confirm = $false }
+                if ($hasConfigPath) { $hostsParams['ConfigPath'] = $configPath }
+                if (& $hasParam 'hostsPath') { $hostsParams['HostsPath'] = [string]$params.hostsPath }
+                $st = Sync-HopRelayHostsFile @hostsParams
+                $data = [pscustomobject]@{
+                    hostsPath = $st.HostsPath
+                    inSync = [bool]$st.InSync
+                    changed = [bool]$st.Changed
+                    desired = @($st.Desired)
+                    current = @($st.Current)
+                }
+            }
+            'ClearHosts' {
+                $hostsParams = @{ Confirm = $false }
+                if (& $hasParam 'hostsPath') { $hostsParams['HostsPath'] = [string]$params.hostsPath }
+                $st = Clear-HopRelayHostsFile @hostsParams
+                $data = [pscustomobject]@{
+                    hostsPath = $st.HostsPath
+                    changed = [bool]$st.Changed
+                    current = @($st.Current)
+                }
+            }
             default { throw "Unknown action '$action'." }
         }
         $response = [ordered]@{ ok = $true; data = $data }

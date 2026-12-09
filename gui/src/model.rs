@@ -23,6 +23,38 @@ pub struct Gateway {
     pub targets: Vec<Target>,
 }
 
+fn default_ssh_port() -> u16 {
+    22
+}
+
+fn default_forward_port() -> u16 {
+    5433
+}
+
+fn default_remote_bind_host() -> String {
+    "127.0.0.1".to_string()
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ViaBastion {
+    pub host: String,
+    #[serde(default = "default_ssh_port")]
+    pub port: u16,
+    pub user: String,
+    #[serde(rename = "identityFile")]
+    pub identity_file: String,
+    #[serde(rename = "forwardPort", default = "default_forward_port")]
+    pub forward_port: u16,
+    #[serde(rename = "remoteBindHost", default = "default_remote_bind_host")]
+    pub remote_bind_host: String,
+    #[serde(rename = "openShell", default, skip_serializing_if = "is_false")]
+    pub open_shell: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Target {
     pub name: String,
@@ -34,6 +66,69 @@ pub struct Target {
     pub identity_file: Option<String>,
     #[serde(rename = "localPort", skip_serializing_if = "Option::is_none")]
     pub local_port: Option<u16>,
+    #[serde(
+        rename = "bindAddress",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub bind_address: Option<String>,
+    #[serde(rename = "mapHost", default, skip_serializing_if = "is_false")]
+    pub map_host: bool,
+    #[serde(
+        rename = "localHostname",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub local_hostname: Option<String>,
+    #[serde(
+        rename = "viaBastion",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub via_bastion: Option<ViaBastion>,
+}
+
+impl Target {
+    pub fn effective_bind_address(&self) -> &str {
+        self.bind_address
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("127.0.0.1")
+    }
+
+    pub fn effective_hostname(&self) -> &str {
+        self.local_hostname
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&self.host)
+    }
+
+    pub fn display_local_address(&self) -> Option<String> {
+        let local_port = self.local_port?;
+        if self.map_host {
+            Some(format!("{}:{local_port}", self.effective_hostname()))
+        } else {
+            Some(format!("{}:{local_port}", self.effective_bind_address()))
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct HostsEntry {
+    pub ip: String,
+    pub hostname: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct HostsStatus {
+    #[serde(rename = "hostsPath")]
+    pub hosts_path: String,
+    #[serde(rename = "inSync")]
+    pub in_sync: bool,
+    #[serde(default)]
+    pub desired: Vec<HostsEntry>,
+    #[serde(default)]
+    pub current: Vec<HostsEntry>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -209,6 +304,64 @@ pub fn valid_socks_port(value: u16) -> bool {
     value >= 1024
 }
 
+pub fn valid_loopback_address(value: &str) -> bool {
+    let Ok(ip) = value.parse::<std::net::Ipv4Addr>() else {
+        return false;
+    };
+    let octets = ip.octets();
+    octets[0] == 127 && octets[3] != 0 && octets[3] != 255
+}
+
+pub fn valid_hosts_domain(value: &str) -> bool {
+    if !valid_host(value) || value.len() > 253 {
+        return false;
+    }
+    if value.eq_ignore_ascii_case("localhost") {
+        return false;
+    }
+    if value.parse::<std::net::IpAddr>().is_ok() {
+        return false;
+    }
+    value.split('.').all(|label| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    })
+}
+
+pub fn allocate_loopback_address(
+    config: &Config,
+    hostname: &str,
+    exclude: Option<(usize, usize)>,
+) -> String {
+    let mut used = std::collections::HashSet::new();
+    for (g_idx, gateway) in config.gateways.iter().enumerate() {
+        for (t_idx, target) in gateway.targets.iter().enumerate() {
+            if exclude == Some((g_idx, t_idx)) {
+                continue;
+            }
+            if target.map_host && target.effective_hostname().eq_ignore_ascii_case(hostname) {
+                if let Some(ip) = &target.bind_address {
+                    if valid_loopback_address(ip) && ip != "127.0.0.1" {
+                        return ip.clone();
+                    }
+                }
+            }
+            if let Some(ip) = &target.bind_address {
+                used.insert(ip.clone());
+            }
+        }
+    }
+    for last in 1..=254u8 {
+        let candidate = format!("127.0.10.{last}");
+        if !used.contains(&candidate) {
+            return candidate;
+        }
+    }
+    "127.0.10.254".to_string()
+}
+
 #[allow(dead_code)]
 pub fn format_uptime(seconds: i64) -> String {
     let minutes = seconds.max(0) / 60;
@@ -253,10 +406,18 @@ mod tests {
             user: None,
             identity_file: None,
             local_port: None,
+            bind_address: None,
+            map_host: false,
+            local_hostname: None,
+            via_bastion: None,
         };
         let target_json = serde_json::to_value(&target).unwrap();
         assert!(target_json.get("user").is_none());
         assert!(target_json.get("identityFile").is_none());
+        assert!(target_json.get("bindAddress").is_none());
+        assert!(target_json.get("mapHost").is_none());
+        assert!(target_json.get("localHostname").is_none());
+        assert!(target_json.get("viaBastion").is_none());
         assert_eq!(target_json["port"], serde_json::json!(22));
     }
 

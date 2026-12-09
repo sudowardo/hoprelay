@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { IconGlyph, HopSwitch, HopButton, AttentionLine, DottedBar, DottedVLine, DottedHLine, HopScrollArea } from "components.slint";
+import { IconGlyph, HopSwitch, HopButton, HopInput, AttentionLine, DottedBar, DottedVLine, DottedHLine, HopScrollArea } from "components.slint";
 
 export struct RelayServiceItem {
     id: string,
@@ -62,9 +62,14 @@ export component RelayTab inherits HopScrollArea {
     in property <[RelayServiceItem]> services: [];
     in property <int> selected-index: 0;
     in property <float> anim-phase: 0.0;
+    in property <string> otp-service-id: "";
+    in property <string> otp-bastion-host: "";
+    in-out property <string> otp-code: "";
 
     callback select-service(int);
     callback toggle-service(string);
+    callback submit-otp();
+    callback cancel-otp();
     callback scan-host-key();
     callback trust-host-key();
     callback open-setup();
@@ -399,7 +404,7 @@ export component RelayTab inherits HopScrollArea {
 
         // Service + Browser branches hanging off the trunk (48px = 6 * 8px so dotted trunk stays seam-free across rows)
         for svc[idx] in root.services : Rectangle {
-            height: 48px;
+            min-height: 48px;
             background: idx == root.selected-index ? Theme.sel : transparent;
 
             // Vertical trunk down to center of this branch (and continuing if not last)
@@ -422,89 +427,146 @@ export component RelayTab inherits HopScrollArea {
                 phase: root.anim-phase;
             }
 
-            TouchArea {
-                clicked => { root.select-service(idx); }
-            }
+            VerticalLayout {
+                spacing: 0px;
 
-            HorizontalLayout {
-                padding-left: 62px;
-                padding-right: 24px;
-                padding-top: 5px;
-                padding-bottom: 5px;
-                spacing: 10px;
+                Rectangle {
+                    height: 48px;
+                    background: transparent;
 
-                VerticalLayout {
-                    alignment: start;
-                    padding-top: 1px;
-                    IconGlyph {
-                        width: 22px;
-                        glyph: svc.icon;
-                        size: 18px;
-                        icon-color: svc.icon-color;
+                    TouchArea {
+                        clicked => { root.select-service(idx); }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 62px;
+                        padding-right: 24px;
+                        padding-top: 5px;
+                        padding-bottom: 5px;
+                        spacing: 10px;
+
+                        VerticalLayout {
+                            alignment: start;
+                            padding-top: 1px;
+                            IconGlyph {
+                                width: 22px;
+                                glyph: svc.icon;
+                                size: 18px;
+                                icon-color: svc.icon-color;
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 3px;
+
+                            HorizontalLayout {
+                                spacing: 9px;
+                                alignment: start;
+
+                                Text {
+                                    text: svc.name;
+                                    font-family: Theme.font-sans;
+                                    font-size: 15px;
+                                    font-weight: 500;
+                                    color: svc.dimmed ? Theme.mid : Theme.fg;
+                                    vertical-alignment: center;
+                                }
+
+                                if svc.tag != "" : Text {
+                                    text: svc.tag;
+                                    font-family: Theme.font-sans;
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    color: svc.tag-color;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            Text {
+                                text: svc.failed-detail != "" ? svc.failed-detail : svc.subtitle;
+                                font-family: svc.id == "browser" ? Theme.font-sans : Theme.font-mono;
+                                font-size: 12px;
+                                color: svc.failed-detail != "" ? Theme.pink : (svc.dimmed ? Theme.dim : Theme.mid);
+                                overflow: elide;
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: start;
+                            padding-top: 2px;
+
+                            HorizontalLayout {
+                                spacing: 12px;
+                                alignment: end;
+
+                                if svc.address != "" : Text {
+                                    text: svc.address;
+                                    font-family: Theme.font-mono;
+                                    font-size: 13px;
+                                    color: svc.switch-on ? Theme.fg : Theme.dim;
+                                    vertical-alignment: center;
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    HopSwitch {
+                                        on: svc.switch-on;
+                                        enabled: svc.switch-enabled;
+                                        active-color: svc.switch-color;
+                                        toggled => {
+                                            root.select-service(idx);
+                                            root.toggle-service(svc.id);
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    spacing: 3px;
-
-                    HorizontalLayout {
-                        spacing: 9px;
-                        alignment: start;
-
-                        Text {
-                            text: svc.name;
-                            font-family: Theme.font-sans;
-                            font-size: 15px;
-                            font-weight: 500;
-                            color: svc.dimmed ? Theme.mid : Theme.fg;
-                            vertical-alignment: center;
-                        }
-
-                        if svc.tag != "" : Text {
-                            text: svc.tag;
-                            font-family: Theme.font-sans;
-                            font-size: 12px;
-                            font-weight: 500;
-                            color: svc.tag-color;
-                            vertical-alignment: center;
-                        }
-                    }
+                if root.otp-service-id == svc.id : VerticalLayout {
+                    padding-left: 94px;
+                    padding-right: 24px;
+                    padding-top: 2px;
+                    padding-bottom: 10px;
+                    spacing: 6px;
 
                     Text {
-                        text: svc.failed-detail != "" ? svc.failed-detail : svc.subtitle;
-                        font-family: svc.id == "browser" ? Theme.font-sans : Theme.font-mono;
-                        font-size: 12px;
-                        color: svc.failed-detail != "" ? Theme.pink : (svc.dimmed ? Theme.dim : Theme.mid);
+                        text: "Authenticator code for " + root.otp-bastion-host;
+                        font-family: Theme.font-sans;
+                        font-size: 12.5px;
+                        color: Theme.mid;
                     }
-                }
-
-                VerticalLayout {
-                    alignment: start;
-                    padding-top: 2px;
 
                     HorizontalLayout {
-                        spacing: 12px;
-                        alignment: end;
+                        spacing: 8px;
+                        alignment: start;
 
-                        if svc.address != "" : Text {
-                            text: svc.address;
-                            font-family: Theme.font-mono;
-                            font-size: 13px;
-                            color: svc.switch-on ? Theme.fg : Theme.dim;
-                            vertical-alignment: center;
+                        HopInput {
+                            width: 150px;
+                            value <=> root.otp-code;
+                            placeholder: "123456";
+                            mono: true;
+                            init => { self.focus-input(); }
+                            accepted => { root.submit-otp(); }
                         }
 
                         VerticalLayout {
                             alignment: center;
-                            HopSwitch {
-                                on: svc.switch-on;
-                                enabled: svc.switch-enabled;
-                                active-color: svc.switch-color;
-                                toggled => {
-                                    root.select-service(idx);
-                                    root.toggle-service(svc.id);
-                                }
+                            HopButton {
+                                label: "Connect";
+                                accent: Theme.blue;
+                                clicked => { root.submit-otp(); }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            HopButton {
+                                label: "Cancel";
+                                accent: Theme.mid;
+                                clicked => { root.cancel-otp(); }
                             }
                         }
                     }

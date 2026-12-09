@@ -40,6 +40,29 @@ function Test-HrVpnAdapterPattern {
     return ((Test-HrConfigString -Value $Value) -and $Value -cmatch '^[\w .*?()\-]+$')
 }
 
+function Test-HrLoopbackAddress {
+    param([AllowNull()]$Value)
+    if (-not (Test-HrConfigString -Value $Value)) { return $false }
+    if ($Value -cnotmatch '^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$') { return $false }
+    $parsed = $null
+    if (-not [System.Net.IPAddress]::TryParse($Value, [ref]$parsed)) { return $false }
+    if ($parsed.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) { return $false }
+    $bytes = $parsed.GetAddressBytes()
+    if ($bytes[0] -ne 127) { return $false }
+    if ($bytes[3] -eq 0 -or $bytes[3] -eq 255) { return $false }
+    return $true
+}
+
+function Test-HrHostsDomain {
+    param([AllowNull()]$Value)
+    if (-not (Test-HrHostValue -Value $Value)) { return $false }
+    if ($Value.Length -gt 253) { return $false }
+    if ($Value.Equals('localhost', [System.StringComparison]::OrdinalIgnoreCase)) { return $false }
+    $parsedIp = $null
+    if (($Value -match '[.:]') -and [System.Net.IPAddress]::TryParse($Value, [ref]$parsedIp)) { return $false }
+    return ($Value -cmatch '^[A-Za-z0-9]([A-Za-z0-9\-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9\-]*[A-Za-z0-9])?)*$')
+}
+
 function Test-HrPortValue {
     param(
         [AllowNull()]$Value,

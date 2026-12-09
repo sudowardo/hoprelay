@@ -75,6 +75,10 @@ impl Tray {
         self.hidden.store(true, Ordering::SeqCst);
     }
 
+    pub fn mark_visible(&self) {
+        self.hidden.store(false, Ordering::SeqCst);
+    }
+
     pub fn is_hidden(&self) -> bool {
         self.hidden.load(Ordering::SeqCst)
     }
